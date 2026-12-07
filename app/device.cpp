@@ -32,7 +32,10 @@ std::string clock_now() {
 // 50 kHz Poisson on channel 3.  A channel's comparator matters: no pulses
 // above the trigger once it exceeds the pulse height, and noise chatter when
 // the trigger sits within a few mV of the baseline (so a trigger scan looks
-// like one on the bench).
+// like one on the bench).  In pulse-width mode (GPX2 CHANNEL_COMBINE 2)
+// inputs 1 and 2 also give their falling edges, 12.5 ns (+-15 ps) and 8 ns
+// (+-20 ps) after the rising ones, on GPX2 channels 3 and 4; inputs 3 and 4
+// are off (the simulated FPGA holds each rising edge until its fall is in).
 struct SimSignals {
     tdcctl::FakeFpga* fake;
     std::shared_ptr<std::mt19937_64> rng{std::make_shared<std::mt19937_64>(2026)};
@@ -62,6 +65,16 @@ struct SimSignals {
             if (armed(c)) poisson(c, 300);
         for (int c = 0; c < 4; ++c)
             if (std::fabs(trig[c]) < 0.004) poisson(c, 200'000);   // chatter on the baseline noise
+        if (((fake->gpx_written[1] >> 4U) & 3U) == static_cast<unsigned>(dt::kPulseWidthCombine)) {
+            static const double width[2] = {12'500, 8'000}, spread[2] = {15, 20};
+            std::vector<std::pair<std::uint64_t, int>> edges;
+            for (const auto& [t, c] : out) {
+                if (c >= 2) continue;   // inputs 3 and 4 are off
+                edges.emplace_back(t, c);
+                edges.emplace_back(t + static_cast<std::uint64_t>(std::max(0.0, width[c] + spread[c] * gauss(r))), c + 2);
+            }
+            out.swap(edges);
+        }
     }
 };
 
@@ -195,6 +208,8 @@ void Device::post_state() {
     view_.release = dt::release_name(st.design_version);
     view_.capture = dt::describe_capture(st);
     view_.records = dt::describe_records(st, b->compact_mode());
+    view_.pulse_width = ((st.gpx.written[1] >> 4U) & 3U) == static_cast<unsigned>(dt::kPulseWidthCombine);
+    view_.max_pulse_width_ps = b->max_pulse_width();
     try {
         const auto policy = b->policy_config().bytes();
         view_.policy_frame = st.gpx.written == policy;
@@ -331,6 +346,17 @@ bool Device::command(const std::string& label, std::function<Response(Session&)>
         t->sync_from_backend();
         if (r.status == Status::ok) log(Level::ok, label);
         else log(Level::error, label + ": " + tdcctl::status_name(r.status));
+    });
+}
+
+bool Device::set_pulse_width(bool on, std::int64_t max_width_ps) {
+    return submit(on ? "pulse-width mode on" : "pulse-width mode off", [this, on, max_width_ps] {
+        auto t = tagger();
+        if (!t) throw std::runtime_error("not connected");
+        t->set_pulse_width(on, max_width_ps);   // restart policy: running measurements pause and resume
+        t->sync_from_backend();
+        log(Level::ok, on ? "pulse-width mode on: inputs 1 and 2 on both edges (channels -1, -2 = falling), inputs 3 and 4 off"
+                          : "pulse-width mode off: four inputs, rising edges");
     });
 }
 

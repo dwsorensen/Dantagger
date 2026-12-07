@@ -101,6 +101,22 @@ inline void check_channel(int channel) {
         throw std::invalid_argument("channel " + std::to_string(channel) + " does not exist (the TDC board has channels 1-4)");
 }
 
+// Pulse-width mode (TDC-GPX2 CHANNEL_COMBINE = "pulse width", datasheet v1-03
+// pp. 24 and 36-37): the GPX2 times the rising edges of inputs 1 and 2 on its
+// channels 1 and 2 and their falling edges on its channels 3 and 4; inputs 3
+// and 4 are not measured.  Swabian names a falling edge with the negative
+// channel number, so channels -1 and -2 are carried inside the core as 3 and
+// 4 (the GPX2 channel that times them).  The GPX2 reads a pair out only when
+// both edges are in, so a rising edge reaches the host up to one pulse width
+// late (the decoder allows for the max pulse width, DecoderConfig::hold_ps).
+constexpr int kPulseWidthCombine = 2;               // CHANNEL_COMBINE code (register 1 bits 5:4)
+constexpr timestamp_t kDefaultMaxPulseWidthPs = 1'000'000'000;   // 1 ms
+constexpr timestamp_t kMaxMaxPulseWidthPs = 100'000'000'000;     // 100 ms
+// The core channel (1..4) of a Swabian edge channel in pulse-width mode: -1 -> 3, -2 -> 4.
+inline int pulse_width_slot(int channel) { return channel == -1 ? 3 : channel == -2 ? 4 : channel; }
+// The Swabian name of a core channel in pulse-width mode: 3 -> -1, 4 -> -2.
+inline int pulse_width_name(int slot) { return slot == 3 ? -1 : slot == 4 ? -2 : slot; }
+
 // A channel a measurement may count: an input (1..4) or a virtual channel
 // number (whether that virtual channel exists is the tagger's business).
 inline void check_tag_channel(int channel) {

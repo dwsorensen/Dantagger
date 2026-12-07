@@ -1,7 +1,8 @@
-// Histogram and Correlation panels (Swabian Histogram, Correlation): a 1D
-// histogram of time differences with the TDC Control app's plot (units, log
-// y, auto-fit, hover readout, live Gaussian fit of the tallest peak or of the
-// envelope of a comb, CSV export with the fit in the header).
+// Histogram and Correlation panels (Swabian Histogram, Correlation) and the
+// Pulse width panel (Dantagger PulseWidth): a 1D histogram of time
+// differences with the TDC Control app's plot (units, log y, auto-fit, hover
+// readout, live Gaussian fit of the tallest peak or of the envelope of a
+// comb, CSV export with the fit in the header).
 
 #include "panels.hpp"
 
@@ -339,7 +340,7 @@ private:
 // ---------------------------------------------------------------------------
 class HistogramPanel final : public Hist1DPanel {
 public:
-    explicit HistogramPanel(int id) : Hist1DPanel(Kind::histogram, id) {
+    HistogramPanel(int id, int number) : Hist1DPanel(Kind::histogram, id, number) {
         edit_.a = 1;   // click
         edit_.b = 4;   // start
         edit_.binwidth_ps = 10;
@@ -373,8 +374,9 @@ protected:
     void summary_ui() override {
         std::uint64_t pairs = 0;
         for (auto c : counts_) pairs += c;
-        ui::dim_text("Histogram · click ch %d, start ch %d · %s bins of %s · starts %s · clicks %s · pairs in range %s",
-                     click_, start_, ui::fmt_count(counts_.size()).c_str(), ui::fmt_time_ps(static_cast<double>(bw_)).c_str(),
+        ui::dim_text("Histogram · click ch %s, start ch %s · %s bins of %s · starts %s · clicks %s · pairs in range %s",
+                     ui::channel_label(click_), ui::channel_label(start_), ui::fmt_count(counts_.size()).c_str(),
+                     ui::fmt_time_ps(static_cast<double>(bw_)).c_str(),
                      ui::fmt_count(starts_).c_str(), ui::fmt_count(clicks_).c_str(), ui::fmt_count(pairs).c_str());
         if (starts_ > 0 && clicks_ > 0 && pairs == 0)
             ui::warn_text("Starts and clicks arrive but no click falls within %s after a start: the delay between the "
@@ -403,7 +405,7 @@ private:
 // ---------------------------------------------------------------------------
 class CorrelationPanel final : public Hist1DPanel {
 public:
-    explicit CorrelationPanel(int id) : Hist1DPanel(Kind::correlation, id) {
+    CorrelationPanel(int id, int number) : Hist1DPanel(Kind::correlation, id, number) {
         edit_.a = 1;
         edit_.b = 2;
         edit_.binwidth_ps = 10;
@@ -447,9 +449,10 @@ protected:
     void summary_ui() override {
         std::uint64_t pairs = 0;
         for (auto c : counts_) pairs += c;
-        ui::dim_text("Correlation · ch %d vs ch %d · %s bins of %s · ch %d tags %s · ch %d tags %s · pairs in range %s", c1_, c2_,
-                     ui::fmt_count(counts_.size()).c_str(), ui::fmt_time_ps(static_cast<double>(bw_)).c_str(), c1_,
-                     ui::fmt_count(static_cast<std::uint64_t>(n1_)).c_str(), c2_,
+        ui::dim_text("Correlation · ch %s vs ch %s · %s bins of %s · ch %s tags %s · ch %s tags %s · pairs in range %s",
+                     ui::channel_label(c1_), ui::channel_label(c2_), ui::fmt_count(counts_.size()).c_str(),
+                     ui::fmt_time_ps(static_cast<double>(bw_)).c_str(), ui::channel_label(c1_),
+                     ui::fmt_count(static_cast<std::uint64_t>(n1_)).c_str(), ui::channel_label(c2_),
                      ui::fmt_count(static_cast<std::uint64_t>(n2_)).c_str(), ui::fmt_count(pairs).c_str());
         if (normalized_ && norm_ == 0) ui::dim_text("normalisation needs tags on both channels.");
         if (n1_ > 0 && n2_ > 0 && pairs == 0)
@@ -480,9 +483,145 @@ private:
     int c1_{0}, c2_{0};
 };
 
+// ---------------------------------------------------------------------------
+// Pulse widths (dt::PulseWidth): each falling tag paired with the rising tag
+// before it.  Made for pulse-width mode (rising 1, falling -1); any other
+// pair works (e.g. 1 and 3 with one signal split into inputs 1 and 3, which
+// is wired inverted).  Exact mean / spread above the histogram.
+class PulseWidthPanel final : public Hist1DPanel {
+    // "12 499.431 ps", "1 234 567.000 ps": picoseconds with thousands spaces and 3 decimals.
+    static std::string precise(double ps) {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%.3f", ps);
+        std::string s = buf;
+        const auto dot = s.find('.');
+        std::string out = s.substr(dot);
+        int k = 0;
+        for (std::size_t i = dot; i-- > 0;) {
+            if (k > 0 && k % 3 == 0 && s[i] != '-') out.insert(out.begin(), ' ');
+            out.insert(out.begin(), s[i]);
+            ++k;
+        }
+        return out + " ps";
+    }
+
+public:
+    PulseWidthPanel(int id, int number) : Hist1DPanel(Kind::pulsewidth, id, number) {
+        edit_.a = 1;   // rising
+        edit_.b = 3;   // falling: -1 in pulse-width mode
+        edit_.binwidth_ps = 10;
+        edit_.n_bins = 10000;
+    }
+
+protected:
+    std::shared_ptr<dt::Measurement> make(dt::Tagger&) override {
+        if (edit_.a == edit_.b) throw std::invalid_argument("the rising and falling channels must differ");
+        return std::make_shared<dt::PulseWidth>(edit_.a, edit_.b, static_cast<dt::timestamp_t>(edit_.binwidth_ps), edit_.n_bins);
+    }
+    const char* a_label() const override { return "Rising"; }
+    const char* b_label() const override { return "Falling"; }
+    const char* x_label() const override { return "pulse width"; }
+    void type_notes() override {
+        if (ui::g_pulse_width)
+            ui::dim_text("Pulse-width mode: channel -1 / -2 is the falling edge of input 1 / 2 (inputs 3 and 4 are off). "
+                         "Each falling edge pairs with the rising edge before it; mean and spread are exact (every pulse, "
+                         "not the bins).");
+        else
+            ui::dim_text("Pulse-width mode is off (TDC page): channel 3 is input 3, which is wired inverted, so 1 -> 3 "
+                         "measures a pulse only if the same signal also feeds input 3. Switch the mode on to time both "
+                         "edges of inputs 1 and 2 (channels -1, -2).");
+    }
+    void pull(dt::Measurement& m) override {
+        auto& p = static_cast<dt::PulseWidth&>(m);
+        const auto d = p.data();
+        const auto idx = p.index();
+        counts_.assign(d.begin(), d.end());
+        left_.assign(idx.begin(), idx.end());
+        bw_ = p.binwidth();
+        count_ = p.count();
+        mean_ = p.mean_ps();
+        std_ = p.std_ps();
+        min_ = p.min_ps();
+        max_ = p.max_ps();
+        unpaired_ = p.unpaired();
+        replaced_ = p.replaced();
+        out_ = p.out_of_range();
+        rise_ = p.rising_channel();
+        fall_ = p.falling_channel();
+        capture_s_ = static_cast<double>(p.capture_duration) * 1e-12;
+    }
+    void summary_ui() override {
+        ImGui::PushFont(ui::fonts.heading);
+        if (count_ > 0) {
+            // Full precision: the mean of many pulses resolves far below the bin width and the GPX2's step.
+            const double sem = count_ > 1 ? std_ / std::sqrt(static_cast<double>(count_)) : 0.0;
+            ImGui::TextColored(ui::c_accent(), "mean %s ± %.3f ps", precise(mean_).c_str(), sem);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("± = standard error of the mean (std / sqrt(pulses)), statistics only. A fixed offset between\n"
+                                  "the rising- and falling-edge paths (GPX2 channels, comparator, LVDS buffer) is not included:\n"
+                                  "calibrate it with a pulse of known width.");
+            ImGui::SameLine(0, 24);
+            if (count_ > 1) ImGui::Text("spread (std) %.2f ps", std_);
+            else ImGui::TextUnformatted("spread (std) -");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Sample standard deviation of every pulse: rare outliers (a glitch inside a pulse) widen it.\n"
+                                  "The Gaussian fit gives the width of the main peak.");
+        } else {
+            ImGui::TextColored(ui::c_dim(), "no pulses yet");
+        }
+        ImGui::PopFont();
+        ui::dim_text("Pulse width · rising ch %s, falling ch %s · %s pulses (%s) · min %s · max %s · unpaired falls %s · "
+                     "replaced rises %s · beyond the bins %s",
+                     ui::channel_label(rise_), ui::channel_label(fall_), ui::fmt_count(count_).c_str(),
+                     capture_s_ > 0 ? ui::fmt_rate(static_cast<double>(count_) / capture_s_).c_str() : "-",
+                     count_ ? ui::fmt_time_ps(static_cast<double>(min_)).c_str() : "-",
+                     count_ ? ui::fmt_time_ps(static_cast<double>(max_)).c_str() : "-", ui::fmt_count(unpaired_).c_str(),
+                     ui::fmt_count(replaced_).c_str(), ui::fmt_count(out_).c_str());
+        if (count_ > 0 && out_ * 10 > count_)
+            ui::warn_text("%s of %s pulses are wider than the bins (%s): mean and spread include them, the histogram "
+                          "does not. Widen the bins or the range.",
+                          ui::fmt_count(out_).c_str(), ui::fmt_count(count_).c_str(),
+                          ui::fmt_time_ps(static_cast<double>(bw_) * static_cast<double>(counts_.size())).c_str());
+        if (replaced_ > count_ && replaced_ > 100)
+            ui::warn_text("Most rising edges are not followed by a falling edge on ch %s: check the channels (pulse-width "
+                          "mode on?) and the trigger level.",
+                          ui::channel_label(fall_));
+    }
+    std::string csv_kind_line() const override {
+        char buf[400];
+        std::snprintf(buf, sizeof buf,
+                      "# Pulse width: rising ch%s, falling ch%s, bin width %lld ps, %zu bins; pulses %llu, mean %.4f ps, "
+                      "std %.4f ps, min %lld ps, max %lld ps, unpaired falls %llu, replaced rises %llu, beyond the bins %llu\n",
+                      ui::channel_label(rise_), ui::channel_label(fall_), static_cast<long long>(bw_), counts_.size(),
+                      static_cast<unsigned long long>(count_), mean_, std_, static_cast<long long>(min_),
+                      static_cast<long long>(max_), static_cast<unsigned long long>(unpaired_),
+                      static_cast<unsigned long long>(replaced_), static_cast<unsigned long long>(out_));
+        return buf;
+    }
+    void save_settings(KeyValues& kv, const std::string& p) const override { save_common(kv, p); }
+    void load_settings(const KeyValues& kv, const std::string& p) override { load_common(kv, p); }
+
+public:
+    std::map<std::string, double> metrics() const override {
+        auto m = Hist1DPanel::metrics();
+        m["pulses"] = static_cast<double>(count_);
+        m["mean_ps"] = mean_;
+        m["std_ps"] = std_;
+        m["unpaired"] = static_cast<double>(unpaired_);
+        return m;
+    }
+
+private:
+    std::uint64_t count_{0}, unpaired_{0}, replaced_{0}, out_{0};
+    double mean_{0}, std_{0}, capture_s_{0};
+    dt::timestamp_t min_{0}, max_{0};
+    int rise_{1}, fall_{3};
+};
+
 }  // namespace
 
-std::unique_ptr<Panel> make_histogram_panel(int id) { return std::make_unique<HistogramPanel>(id); }
-std::unique_ptr<Panel> make_correlation_panel(int id) { return std::make_unique<CorrelationPanel>(id); }
+std::unique_ptr<Panel> make_pulsewidth_panel(int id, int number) { return std::make_unique<PulseWidthPanel>(id, number); }
+std::unique_ptr<Panel> make_histogram_panel(int id, int number) { return std::make_unique<HistogramPanel>(id, number); }
+std::unique_ptr<Panel> make_correlation_panel(int id, int number) { return std::make_unique<CorrelationPanel>(id, number); }
 
 }  // namespace app

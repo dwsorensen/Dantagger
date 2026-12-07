@@ -34,7 +34,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 class Histogram2DPanel final : public Panel {
 public:
-    explicit Histogram2DPanel(int id) : Panel(Kind::histogram2d, id) {}
+    Histogram2DPanel(int id, int number) : Panel(Kind::histogram2d, id, number) {}
 
 protected:
     struct Settings {
@@ -131,8 +131,8 @@ protected:
 
         // ---- numbers ----
         ImGui::PushTextWrapPos(0);
-        ui::dim_text("HistogramND · START ch %d, x STOP ch %d, y STOP ch %d · %d × %d bins of %s × %s", start_, sx_, sy_, nx_,
-                     ny_, ui::fmt_time_ps(static_cast<double>(bwx_)).c_str(), ui::fmt_time_ps(static_cast<double>(bwy_)).c_str());
+        ui::dim_text("HistogramND · START ch %s, x STOP ch %s, y STOP ch %s · %d × %d bins of %s × %s", ui::channel_label(start_),
+                     ui::channel_label(sx_), ui::channel_label(sy_), nx_, ny_, ui::fmt_time_ps(static_cast<double>(bwx_)).c_str(), ui::fmt_time_ps(static_cast<double>(bwy_)).c_str());
         ui::dim_text("starts %s · x stops %s · y stops %s · pairs %s · outside %s · abandoned %s · peak %s at (%s, %s)",
                      ui::fmt_count(stats_.starts).c_str(), ui::fmt_count(stats_.stop_tags[static_cast<std::size_t>(sx_)]).c_str(),
                      ui::fmt_count(stats_.stop_tags[static_cast<std::size_t>(sy_)]).c_str(), ui::fmt_count(total_).c_str(),
@@ -257,8 +257,8 @@ protected:
         ImPlot::PushColormap(cmap);
         if (ImPlot::BeginPlot("##hist2d", ImVec2(map_w, plot_h), ImPlotFlags_NoLegend | (autofit_ ? ImPlotFlags_NoBoxSelect : 0))) {
             char xlabel[64], ylabel[64];
-            std::snprintf(xlabel, sizeof(xlabel), "ch %d - ch %d (%s)", sx_, start_, ui::kUnits[unit]);
-            std::snprintf(ylabel, sizeof(ylabel), "ch %d - ch %d (%s)", sy_, start_, ui::kUnits[unit]);
+            std::snprintf(xlabel, sizeof(xlabel), "ch %s - ch %s (%s)", ui::channel_label(sx_), ui::channel_label(start_), ui::kUnits[unit]);
+            std::snprintf(ylabel, sizeof(ylabel), "ch %s - ch %s (%s)", ui::channel_label(sy_), ui::channel_label(start_), ui::kUnits[unit]);
             ImPlot::SetupAxes(xlabel, ylabel);
             const ImPlotCond cond = autofit_ ? ImPlotCond_Always : ImPlotCond_Once;
             ImPlot::SetupAxisLimits(ImAxis_X1, 0, range_x * scale, cond);
@@ -561,6 +561,6 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Panel> make_histogram2d_panel(int id) { return std::make_unique<Histogram2DPanel>(id); }
+std::unique_ptr<Panel> make_histogram2d_panel(int id, int number) { return std::make_unique<Histogram2DPanel>(id, number); }
 
 }  // namespace app

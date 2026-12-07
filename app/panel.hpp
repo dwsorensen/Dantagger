@@ -31,8 +31,8 @@
 
 namespace app {
 
-enum class Kind { countrate, counter, histogram, correlation, histogram2d, stream };
-constexpr int kKinds = 6;
+enum class Kind { countrate, counter, histogram, correlation, histogram2d, stream, pulsewidth };
+constexpr int kKinds = 7;
 const char* kind_title(Kind kind);      // "Countrate"
 const char* kind_key(Kind kind);        // "countrate" (session file)
 const char* kind_summary(Kind kind);    // one line for menus
@@ -46,13 +46,14 @@ struct AppContext {
 
 class Panel {
 public:
-    Panel(Kind kind, int id);
+    Panel(Kind kind, int id, int number);
     virtual ~Panel();
     Panel(const Panel&) = delete;
     Panel& operator=(const Panel&) = delete;
 
     Kind kind() const { return kind_; }
-    int id() const { return id_; }
+    int id() const { return id_; }          // internal key, unique for the app's lifetime (window name, dialogs, CSV keys)
+    int number() const { return number_; }  // the number in the default title
     std::string window_name() const;    // "<title>###panel<id>" (stable id for docking)
     char title[64]{};
     bool open{true};
@@ -135,6 +136,7 @@ private:
 
     Kind kind_;
     int id_;
+    int number_;
     std::shared_ptr<dt::Tagger> tagger_;         // the tagger m_ is registered with (live or a file replay)
     dt::FileBackend* file_backend_{nullptr};     // of tagger_ when it replays a file
     std::shared_ptr<dt::Measurement> m_;
@@ -152,7 +154,7 @@ private:
     bool compact_header_{false};       // short window: source and run time in a popup
 };
 
-std::unique_ptr<Panel> make_panel(Kind kind, int id);
+std::unique_ptr<Panel> make_panel(Kind kind, int id, int number);
 // Set by the main window: opens a new panel of `kind` reading `file` (the
 // TimeTagStream panel's "open in a new panel").
 extern std::function<void(Kind kind, const std::string& file)> g_open_panel_with_file;
@@ -162,7 +164,7 @@ extern std::function<void(Kind kind, const std::string& file)> g_open_panel_with
 // page.  Rows in `highlight` (bit c-1) are the channels the caller uses.
 void channel_table(AppContext& ctx, unsigned highlight, bool comparator_only = false);
 
-// A START/STOP channel picker (1..4).
+// A START/STOP channel picker (1..4; labelled -1 / -2 for 3 / 4 in pulse-width mode).
 bool channel_combo(const char* id, int* channel, float width = 90.0f);
 // Channel checkboxes (bit c-1); keeps at least `min_on` set.
 bool channel_checks(const char* id, unsigned* mask, int min_on = 1);

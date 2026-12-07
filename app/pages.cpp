@@ -47,6 +47,7 @@ tdcctl::GpxConfig gpx_config_from(const PagesState& s, const Response* state, do
         if (s.channels[static_cast<std::size_t>(i)]) c.channel_mask |= 1U << static_cast<unsigned>(i);
     if (c.channel_mask == 0) throw tdcctl::ArgumentError("enable at least one STOP channel");
     c.high_resolution = s.hires;
+    c.channel_combine = s.pulse_width ? dt::kPulseWidthCombine : 0;
     c.test_pattern = s.test_pattern;
     c.refclk_divisions = tdcctl::GpxConfig::divisions_for(refclk_hz, s.lsb_ps);
     if (timing.release2() && s.auto_widths) {
@@ -120,6 +121,45 @@ void board_setup_card(AppContext& ctx) {
              "the last calibration, skipping the calibration if the board is still calibrated. To use a lower LCLKIN "
              "(release-2 fallback), pick it under LVDS link below and Calibrate there once. The result is recorded in the same state file, so a Python "
              "script started later skips its setup. Measurements must be stopped.");
+
+    // Pulse-width mode (GPX2 CHANNEL_COMBINE "pulse width").
+    static double max_width_ps = static_cast<double>(dt::kDefaultMaxPulseWidthPs);
+    static std::uint64_t synced_generation = ~0ULL;
+    if (synced_generation != v.generation) {   // start the field at what the backend has
+        max_width_ps = static_cast<double>(v.max_pulse_width_ps > 0 ? v.max_pulse_width_ps : dt::kDefaultMaxPulseWidthPs);
+        synced_generation = v.generation;
+    }
+    ImGui::TextUnformatted("Pulse width");
+    ImGui::SameLine(110);
+    const bool pw_lock = lock || v.streaming;
+    if (pw_lock) ImGui::BeginDisabled();
+    bool pw = v.pulse_width;
+    if (ImGui::Checkbox("Pulse-width mode", &pw)) ctx.dev.set_pulse_width(pw, static_cast<std::int64_t>(max_width_ps));
+    ui::probe("pulse_width_mode");
+    ImGui::SameLine(0, 18);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("longest pulse");
+    ImGui::SameLine();
+    bool done = false;
+    ui::time_input("##maxpw", &max_width_ps, 1000, static_cast<double>(dt::kMaxMaxPulseWidthPs), 110, &done);
+    if (done && v.pulse_width) ctx.dev.set_pulse_width(true, static_cast<std::int64_t>(max_width_ps));
+    if (pw_lock) ImGui::EndDisabled();
+    if (v.streaming && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Stop the measurements first: channels 3 and 4 change meaning.");
+    ui::help("TDC-GPX2 pulse-width mode (datasheet: CHANNEL_COMBINE = \"pulse width\"): inputs 1 and 2 are timed on both "
+             "edges. Rising edges stay channels 1 and 2; falling edges become channels -1 and -2 (the GPX2 channels of "
+             "inputs 3 and 4, which are then off). The Pulse width measurement gives the mean and spread of the widths. "
+             "The GPX2 sends a rising edge only once its falling edge is in, so the app waits up to the longest pulse "
+             "before it hands tags to the measurements; longer pulses are reported (their times are moved). No firmware "
+             "change: the FPGA already accepts this configuration. Set up the board keeps the mode; the Python library "
+             "turns it off when it opens the board (setPulseWidthMode turns it on there).");
+    if (v.pulse_width) {
+        ImGui::Indent(110);
+        ImGui::PushFont(ui::fonts.small);
+        ImGui::TextColored(ui::c_warn(), "ON: channels 1, 2 rising · -1, -2 falling · inputs 3 and 4 off");
+        ImGui::PopFont();
+        ImGui::Unindent(110);
+    }
     ui::card_end();
 }
 
@@ -266,6 +306,7 @@ void page_tdc(AppContext& ctx, PagesState& s) {
     if (r && !s.synced_from_board && r->gpx.configured()) {   // start the inputs at the board's configuration
         const auto& w = r->gpx.written;
         s.hires = std::clamp(w[1] >> 6U, 0, 2);
+        s.pulse_width = ((w[1] >> 4U) & 3U) == static_cast<unsigned>(dt::kPulseWidthCombine);
         s.ddr = r->lvds.ddr;
         for (int i = 0; i < 8; ++i)
             if (kRefBitsVal[i] == tdcctl::gpx_ref_index_bits(w[2])) s.ref_bits_idx = i;
@@ -327,6 +368,10 @@ void page_tdc(AppContext& ctx, PagesState& s) {
             ImGui::Checkbox(label, &s.channels[static_cast<std::size_t>(ch)]);
             ImGui::PopID();
         }
+        ImGui::SameLine(0, 24);
+        ImGui::Checkbox("Pulse width", &s.pulse_width);
+        ui::help("CHANNEL_COMBINE = pulse width: GPX2 channels 3 and 4 time the falling edges of inputs 1 and 2. Prefer the "
+                 "Pulse-width mode switch above (it keeps the frame policy).");
         ImGui::SameLine(0, 24);
         ImGui::Checkbox("LVDS test pattern", &s.test_pattern);
         ui::help("The GPX2 sends a fixed result (0xF0CCAA / 0x0AACF0) on every LVDS frame. Calibration uses it automatically.");
@@ -632,15 +677,14 @@ void page_scan(AppContext& ctx, PagesState& s) {
         }
         ImGui::SameLine();
         if (!q.set_hysteresis) ImGui::BeginDisabled();
-        ImGui::SetNextItemWidth(92);
-        ImGui::InputDouble("Ω##hy", &q.hysteresis_ohm, 0, 0, "%.0f");
         q.hysteresis_ohm = std::clamp(q.hysteresis_ohm, tdcctl::kWiperOhms, tdcctl::kWiperOhms + tdcctl::kRheostatOhms);
+        ui::hysteresis_slider("##hy", &q.hysteresis_ohm, 160);
         ImGui::SameLine();
-        ui::dim_text("≈%.0f mV", ui::hysteresis_mv(q.hysteresis_ohm));
+        ui::dim_text("%.0f Ω", tdcctl::wiper_ohms(tdcctl::wiper_code(q.hysteresis_ohm)));   // the step it will set
         if (!q.set_hysteresis) ImGui::EndDisabled();
         ui::help("Off: each channel keeps its present hysteresis. On: this value is applied to the scanned channels before "
-                 "the first point and left set afterwards (only the triggers are put back).\n\nLOWER resistance = MORE "
-                 "hysteresis (typ. 0 Ω 47.5 mV, 0.8 kΩ 16.5 mV, 4 kΩ+ 1 mV).");
+                 "the first point and left set afterwards (only the triggers are put back).\n\nThe slider shows the typical "
+                 "hysteresis in mV (TLV3901 at 5 V, rough); it sets the HYS resistance shown beside it.");
         int channels = 0;
         for (bool c : q.channels) channels += c ? 1 : 0;
         const double step = q.points > 1 ? (q.to_v - q.from_v) / (q.points - 1) : 0.0;

@@ -74,6 +74,8 @@ void Tagger::sync_from_backend() {
         hysteresis_[static_cast<std::size_t>(c - 1)] = backend_->current_hysteresis(c);
     }
     resolution_ = backend_->current_resolution();
+    pulse_width_ = backend_->current_pulse_width();
+    if (backend_->max_pulse_width() > 0) max_pulse_width_ = backend_->max_pulse_width();
 }
 
 void Tagger::exclusive(const char* what, const std::function<void()>& fn, bool allow_while_measuring) {
@@ -186,6 +188,17 @@ void Tagger::set_resolution(int factor) {
     });
 }
 
+void Tagger::set_pulse_width(bool on, timestamp_t max_width_ps) {
+    if (max_width_ps <= 0 || max_width_ps > kMaxMaxPulseWidthPs)
+        throw std::invalid_argument("the max pulse width must be > 0 ps and at most 100 ms");
+    with_idle("pulse-width mode", [&] {
+        backend_->set_pulse_width(on, max_width_ps);
+        pulse_width_ = backend_->current_pulse_width();
+        max_pulse_width_ = max_width_ps;
+        engine_->set_saturation_limit(backend_->readout_limit());
+    });
+}
+
 void Tagger::push_software_settings() {
     std::array<timestamp_t, kNumChannels> dead{};
     for (int c = 0; c < kNumChannels; ++c) {
@@ -203,6 +216,11 @@ void Tagger::reset() {
         }
         deadtime_.fill(0);
         delay_.fill(0);
+        if (pulse_width_) {   // before the resolution: one GPX2 configuration if both change
+            backend_->set_pulse_width(false, kDefaultMaxPulseWidthPs);
+            pulse_width_ = false;
+        }
+        max_pulse_width_ = kDefaultMaxPulseWidthPs;
         if (resolution_ != 1) {
             backend_->set_resolution(1);
             resolution_ = 1;

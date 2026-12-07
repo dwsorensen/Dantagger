@@ -47,7 +47,7 @@ std::vector<int> mask_channels(unsigned mask) {
 
 std::string coinc_channels_text(unsigned mask) {   // "1+2+4"
     std::string s;
-    for (int c : mask_channels(mask)) s += (s.empty() ? "" : "+") + std::to_string(c);
+    for (int c : mask_channels(mask)) s += (s.empty() ? "" : "+") + std::string(ui::channel_label(c));
     return s;
 }
 
@@ -76,7 +76,7 @@ double accidental_rate(const std::vector<double>& rates, double window_s) {
 
 class CountratePanel final : public Panel {
 public:
-    explicit CountratePanel(int id) : Panel(Kind::countrate, id) {}
+    CountratePanel(int id, int number) : Panel(Kind::countrate, id, number) {}
     ~CountratePanel() override { release_virtuals(); }
 
 protected:
@@ -457,8 +457,8 @@ private:
             Series s;
             s.pos = c - 1;
             s.channel = c;
-            s.title = "Channel " + std::to_string(c);
-            s.legend = "ch " + std::to_string(c);
+            s.title = std::string("Channel ") + ui::channel_label(c);
+            s.legend = std::string("ch ") + ui::channel_label(c);
             s.colour = ui::channel_colour(c);
             out.push_back(s);
         }
@@ -554,6 +554,6 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Panel> make_countrate_panel(int id) { return std::make_unique<CountratePanel>(id); }
+std::unique_ptr<Panel> make_countrate_panel(int id, int number) { return std::make_unique<CountratePanel>(id, number); }
 
 }  // namespace app

@@ -11,15 +11,17 @@ library that the SDE measurement scripts use, running on the TDC board
     print(cr.getData())
     TimeTagger.freeTimeTagger(tagger)
 
-Differences from Swabian (see README.md): channels are 1-4; negative
-(falling-edge) channel numbers are mapped to the positive channel with a
-warning; trigger levels must be within -0.100 .. +1.500 V; settings cannot
+Differences from Swabian (see README.md): channels are 1-4; falling edges
+(channels -1 and -2) exist in pulse-width mode (``tagger.setPulseWidthMode(True)``,
+which turns inputs 3 and 4 off); otherwise negative channel numbers are mapped to
+the positive channel with a warning; trigger levels must be within -0.100 .. +1.500 V; settings cannot
 change while a started measurement runs; the board streams only while a
 measurement runs; overflows are announced with banners that cannot be missed.
 Virtual channels: ``Coincidence`` / ``Coincidences`` (channels 5-31, the time of
 the last tag only).
-Dantagger-only: ``setHysteresis``, ``setHighResolution``,
-``createSimulatedTagger``, ``createReplayTagger``.
+Dantagger-only: ``setHysteresis``, ``setHighResolution``, ``setPulseWidthMode``,
+``PulseWidth`` (mean and spread of pulse widths), ``createSimulatedTagger``,
+``createReplayTagger``.
 """
 
 import atexit
@@ -41,7 +43,7 @@ __all__ = [
     "createTimeTagger", "createSimulatedTagger", "createReplayTagger", "freeTimeTagger", "scanTimeTagger",
     "TimeTagger", "SynchronizedMeasurements", "Countrate", "Counter", "Correlation", "Histogram", "HistogramND",
     "TimeTagStream", "TimeTagStreamBuffer", "Coincidence", "Coincidences", "CoincidenceTimestamp", "Resolution", "ChannelEdge", "CHANNEL_UNUSED", "setHysteresis",
-    "setHighResolution", "DeviceError", "SettingsBusyError", "setLogger", "getVersion",
+    "setHighResolution", "setPulseWidthMode", "PulseWidth", "DeviceError", "SettingsBusyError", "setLogger", "getVersion",
 ]
 
 __version__ = "0.1.0"
@@ -49,6 +51,11 @@ CHANNEL_UNUSED = -134217728
 CHANNEL_UNUSED_OLD = -1   # name exists in old Swabian releases; never treated as a channel here
 NUM_CHANNELS = 4
 MAX_CHANNEL = 31          # virtual channels (Coincidence) are 5 .. 31
+# Pulse-width mode: the falling edges of inputs 1 and 2 (channels -1, -2) are
+# timed by the GPX2 channels of inputs 3 and 4, which the core numbers 3 and 4.
+_FALLING_SLOT = {-1: 3, -2: 4}
+_SLOT_NAME = {3: -1, 4: -2}
+DEFAULT_MAX_PULSE_WIDTH = 1_000_000_000   # ps (1 ms)
 
 # Swabian logger constants (setLogger is accepted; Dantagger prints its own warnings).
 LOGGER_ERROR, LOGGER_WARNING, LOGGER_INFO = 40, 30, 10
@@ -155,6 +162,7 @@ _TITLES = {
     "saturation": "DANTAGGER: TDC CHIP READOUT LIMIT !!! EVENTS PROBABLY LOST INSIDE THE GPX2",
     "device": "DANTAGGER DEVICE FAILURE",
     "stream_full": "DANTAGGER: TimeTagStream BUFFER FULL, TAGS DISCARDED",
+    "late": "DANTAGGER: TAGS ARRIVED LATE, THEIR TIMES WERE MOVED",
 }
 
 _open_taggers = weakref.WeakSet()
@@ -167,7 +175,7 @@ def _pump(tagger):
         return
     for kind, text in items:
         if kind in _TITLES:
-            _banner(_TITLES[kind], text, "!" if kind in ("overflow", "saturation", "device") else "#")
+            _banner(_TITLES[kind], text, "!" if kind in ("overflow", "saturation", "device", "late") else "#")
         else:
             _note(text)
 
@@ -240,10 +248,16 @@ def _int(value, what):
 _falling_warned = {}
 
 
+def _pulse_width_mode(tagger):
+    return tagger is not None and bool(tagger._t.pulse_width())
+
+
 def _channel(ch, what="channel", tagger=None):
-    """Dantagger channels are 1..4, plus the virtual channels (5..31) that
-    exist on `tagger`.  Negative (falling-edge) channels map to the positive
-    channel with a warning; the board has no falling-edge mode."""
+    """The core channel of a Swabian channel number: inputs 1..4, plus the
+    virtual channels (5..31) that exist on `tagger`.  In pulse-width mode
+    -1 and -2 (the falling edges of inputs 1 and 2) are core channels 3 and 4,
+    and inputs 3 and 4 do not exist.  Otherwise negative (falling-edge)
+    channels map to the positive channel with a warning."""
     c = _int(ch, what)
     if c == CHANNEL_UNUSED:
         raise ValueError(f"{what}: CHANNEL_UNUSED is not a channel here")
@@ -251,17 +265,26 @@ def _channel(ch, what="channel", tagger=None):
         return c
     if c < -NUM_CHANNELS:
         raise ValueError(f"{what} {ch}: a virtual channel has no falling edge")
+    if _pulse_width_mode(tagger):
+        if c in _FALLING_SLOT:
+            return _FALLING_SLOT[c]
+        if abs(c) in (3, 4):
+            raise ValueError(f"{what} {ch}: input {abs(c)} is off in pulse-width mode (its GPX2 channel times the "
+                             f"falling edges of input {abs(c) - 2}, channel {-(abs(c) - 2)}); "
+                             "tagger.setPulseWidthMode(False) turns it back on")
     if c < 0:
         now = time.monotonic()
         last = _falling_warned.get(c)
         if last is None:
-            _banner(f"FALLING EDGES NOT SUPPORTED YET, SETTING CHANNEL {-c}",
-                    f"{what} {c} asks for the falling edge of input {-c}. The TDC board time-tags one edge per "
-                    f"input, so Dantagger uses channel {-c} (its normal edge) instead. Note: input 3 is wired "
-                    f"inverted on the board, so channel 3 is the opposite edge of input 3.", "!")
+            _banner(f"FALLING EDGES NEED PULSE-WIDTH MODE, SETTING CHANNEL {-c}",
+                    f"{what} {c} asks for the falling edge of input {-c}. Outside pulse-width mode the TDC board "
+                    f"time-tags one edge per input, so Dantagger uses channel {-c} (its normal edge) instead. "
+                    f"tagger.setPulseWidthMode(True) times both edges of inputs 1 and 2 (channels -1 and -2; "
+                    f"inputs 3 and 4 are then off). Note: input 3 is wired inverted on the board, so channel 3 is "
+                    f"the opposite edge of input 3.", "!")
             _falling_warned[c] = now
         elif now - last > 30:
-            _note(f"FALLING EDGES NOT SUPPORTED YET: channel {c} used as channel {-c}")
+            _note(f"FALLING EDGES NEED PULSE-WIDTH MODE: channel {c} used as channel {-c}")
             _falling_warned[c] = now
         c = -c
     if NUM_CHANNELS < c <= MAX_CHANNEL:
@@ -278,6 +301,20 @@ def _channels(chs, what="channel", tagger=None):
     return [_channel(c, what, tagger) for c in chs]
 
 
+def _input(ch, what="channel"):
+    """The comparator input (1..4) of a channel: trigger level and hysteresis
+    belong to the input, so -1 is input 1 (both edges use one comparator)."""
+    c = _int(ch, what)
+    if c == CHANNEL_UNUSED or not 1 <= abs(c) <= NUM_CHANNELS:
+        raise ValueError(f"{what} {ch} is not an input: the TDC board has inputs 1-{NUM_CHANNELS}")
+    return abs(c)
+
+
+def _channel_name(tagger, slot):
+    """The Swabian channel number of a core channel (3 -> -1, 4 -> -2 in pulse-width mode)."""
+    return _SLOT_NAME.get(slot, slot) if _pulse_width_mode(tagger) else slot
+
+
 # ---------------------------------------------------------------------------
 # The time tagger
 # ---------------------------------------------------------------------------
@@ -288,53 +325,56 @@ class TimeTagger:
         self._t = core
         self._sw_delay = {c: 0 for c in range(1, NUM_CHANNELS + 1)}
         self._hw_delay = {c: 0 for c in range(1, NUM_CHANNELS + 1)}
+        self._users = weakref.WeakSet()   # measurements and virtual channels (their core channels in ._slots)
         _open_taggers.add(self)
 
     # -- input settings ------------------------------------------------------
     def setTriggerLevel(self, channel, voltage):
-        """Comparator threshold in volts; must be within -0.100 .. +1.500 V (board safety window)."""
-        self._t.set_trigger_level(_channel(channel), float(voltage))
+        """Comparator threshold in volts; must be within -0.100 .. +1.500 V (board safety window).
+        A falling-edge channel (-1) names its input (1): both edges use the input's comparator."""
+        self._t.set_trigger_level(_input(channel), float(voltage))
 
     def getTriggerLevel(self, channel):
-        return self._t.trigger_level(_channel(channel))
+        return self._t.trigger_level(_input(channel))
 
     def setDeadtime(self, channel, deadtime):
         """Software dead time in ps (the GPX2 itself cannot resolve pulses closer than 20 ns).
         Returns the effective dead time."""
-        return int(self._t.set_deadtime(_channel(channel), _ps(deadtime, "deadtime")))
+        return int(self._t.set_deadtime(_channel(channel, "channel", self), _ps(deadtime, "deadtime")))
 
     def getDeadtime(self, channel):
-        return int(self._t.deadtime(_channel(channel)))
+        return int(self._t.deadtime(_channel(channel, "channel", self)))
 
     def _apply_delay(self, c):
         self._t.set_delay(c, self._sw_delay[c] + self._hw_delay[c])
 
     def setInputDelay(self, channel, delay):
-        """Input delay in ps (applied in software, exactly; any sign)."""
-        c = _channel(channel)
+        """Input delay in ps (applied in software, exactly; any sign).  In pulse-width mode each edge
+        (1 and -1) has its own delay, as in the Swabian library."""
+        c = _channel(channel, "channel", self)
         self._sw_delay[c], self._hw_delay[c] = _ps(delay, "delay"), 0
         self._apply_delay(c)
 
     def getInputDelay(self, channel):
-        c = _channel(channel)
+        c = _channel(channel, "channel", self)
         return self._sw_delay[c] + self._hw_delay[c]
 
     def setDelaySoftware(self, channel, delay):
-        c = _channel(channel)
+        c = _channel(channel, "channel", self)
         self._sw_delay[c] = _ps(delay, "delay")
         self._apply_delay(c)
 
     def getDelaySoftware(self, channel):
-        return self._sw_delay[_channel(channel)]
+        return self._sw_delay[_channel(channel, "channel", self)]
 
     def setDelayHardware(self, channel, delay):
         """The board has no hardware delay; this adds to the software delay."""
-        c = _channel(channel)
+        c = _channel(channel, "channel", self)
         self._hw_delay[c] = _ps(delay, "delay")
         self._apply_delay(c)
 
     def getDelayHardware(self, channel):
-        return self._hw_delay[_channel(channel)]
+        return self._hw_delay[_channel(channel, "channel", self)]
 
     # -- Dantagger-only ------------------------------------------------------
     def setHysteresis(self, channel, value):
@@ -342,14 +382,14 @@ class TimeTagger:
         (~0 ohm: 47 mV, 800 ohm: 17 mV, >= 4 kohm: 1 mV). Values outside 75 .. 5075 ohm are clamped.
         Returns the applied resistance."""
         v = float(value)
-        applied = self._t.set_hysteresis(_channel(channel), v)
+        applied = self._t.set_hysteresis(_input(channel), v)
         if abs(applied - v) > 25:
-            _note(f"hysteresis {v:g} ohm on channel {_channel(channel)} applied as {applied:.0f} ohm "
+            _note(f"hysteresis {v:g} ohm on input {_input(channel)} applied as {applied:.0f} ohm "
                   f"(hardware range 75 .. 5075 ohm, 256 steps)")
         return applied
 
     def getHysteresis(self, channel):
-        return self._t.hysteresis(_channel(channel))
+        return self._t.hysteresis(_input(channel))
 
     def setHighResolution(self, factor):
         """TDC-GPX2 HIGH_RESOLUTION: 1 = off (default, ~20 ps rms, 20 ns pulse spacing), 2 = 2x (~15 ps rms,
@@ -359,9 +399,37 @@ class TimeTagger:
     def getHighResolution(self):
         return self._t.resolution()
 
+    def setPulseWidthMode(self, enabled, max_pulse_width=DEFAULT_MAX_PULSE_WIDTH):
+        """TDC-GPX2 pulse-width mode (CHANNEL_COMBINE "pulse width"): inputs 1 and 2 are timed on both
+        edges, rising as channels 1 and 2 and falling as channels -1 and -2 (Swabian's falling-edge
+        numbers); inputs 3 and 4 are off (their GPX2 channels time the falling edges).  Reconfigures the
+        chip (no recalibration).  ``PulseWidth(tagger, 1)`` then gives the mean and spread of the widths.
+
+        The GPX2 reads a rising edge out only together with its falling edge, so a rising-edge tag can
+        reach the PC one pulse width late; Dantagger waits ``max_pulse_width`` ps (default 1 ms) for such
+        tags before it hands tags to measurements.  Pulses longer than that are flagged with a warning
+        (their tags were moved).  Change the mode before creating measurements: it cannot change while
+        a measurement or virtual channel uses channels 3, 4, -1 or -2."""
+        on = bool(enabled)
+        if on != self._t.pulse_width():
+            users = [m for m in list(self._users) if getattr(m, "_slots", set()) & {3, 4}]
+            if users:
+                names = ", ".join(sorted({type(m).__name__ for m in users}))
+                raise SettingsBusyError(
+                    f"cannot {'enable' if on else 'disable'} pulse-width mode while measurements use channel "
+                    f"{'3 or 4' if on else '-1 or -2'} ({names}): their channel would change meaning. Delete them "
+                    "(or create them after setPulseWidthMode)")
+        self._t.set_pulse_width(on, _ps(max_pulse_width, "max_pulse_width"))
+
+    def getPulseWidthMode(self):
+        return bool(self._t.pulse_width())
+
+    def getMaxPulseWidth(self):
+        return int(self._t.max_pulse_width())
+
     def reset(self):
         """Every setting back to its default (trigger 0.010 V, hysteresis 1000 ohm, no delay/deadtime, standard
-        resolution)."""
+        resolution, pulse-width mode off)."""
         self._t.reset()
         for c in self._sw_delay:
             self._sw_delay[c] = self._hw_delay[c] = 0
@@ -374,6 +442,8 @@ class TimeTagger:
         return self._t.model()
 
     def getChannelList(self, *args, **kwargs):
+        if self.getPulseWidthMode():
+            return [1, 2, -1, -2]
         return list(range(1, NUM_CHANNELS + 1))
 
     def info(self):
@@ -382,10 +452,12 @@ class TimeTagger:
     def getConfiguration(self):
         return json.dumps({
             "serial": self.getSerial(), "model": self.getModel(),
-            "channels": {c: {"trigger_level": self._t.trigger_level(c), "hysteresis_ohm": self._t.hysteresis(c),
-                             "deadtime": self._t.deadtime(c), "delay": self.getInputDelay(c)}
-                         for c in range(1, NUM_CHANNELS + 1)},
+            "channels": {c: {"trigger_level": self._t.trigger_level(abs(c)), "hysteresis_ohm": self._t.hysteresis(abs(c)),
+                             "deadtime": self.getDeadtime(c), "delay": self.getInputDelay(c)}
+                         for c in self.getChannelList()},
             "high_resolution": self._t.resolution(),
+            "pulse_width_mode": self.getPulseWidthMode(),
+            "max_pulse_width": self.getMaxPulseWidth(),
         })
 
     def getOverflows(self):
@@ -467,7 +539,9 @@ def createSimulatedTagger(signals=None, speed=1.0, seed=1):
     signals: {channel: dict(kind=..., ...)} with kind 'poisson' (rate Hz),
     'periodic' (rate Hz, jitter ps, phase ps), 'detector' (ref channel,
     efficiency, delay ps, jitter ps, dark_rate Hz) or 'none'; every kind takes
-    amplitude (V, default 1.0): no tags while the trigger level is above it.
+    amplitude (V, default 1.0): no tags while the trigger level is above it,
+    and width / width_jitter (ps, default 5000 / 0): the pulse width, seen on
+    the falling-edge channels -1, -2 in pulse-width mode.
     speed: tag time per wall time (1 = real time, <= 0 = as fast as possible).
     """
     sig = dict(DEFAULT_SIM_SIGNALS if signals is None else {})
@@ -526,6 +600,12 @@ def setHysteresis(channel, value, tagger=None):
 def setHighResolution(factor, tagger=None):
     """Dantagger.setHighResolution(1|2|4): TDC-GPX2 HIGH_RESOLUTION mode of the open board."""
     return _current_tagger(tagger).setHighResolution(factor)
+
+
+def setPulseWidthMode(enabled, max_pulse_width=DEFAULT_MAX_PULSE_WIDTH, tagger=None):
+    """Dantagger.setPulseWidthMode(True): TDC-GPX2 pulse-width mode of the open board (see
+    TimeTagger.setPulseWidthMode)."""
+    return _current_tagger(tagger).setPulseWidthMode(enabled, max_pulse_width)
 
 
 # ---------------------------------------------------------------------------
@@ -639,12 +719,14 @@ class SynchronizedMeasurements:
 class _Measurement:
     _kind = "Measurement"
 
-    def _init(self, tagger, make):
+    def _init(self, tagger, make, slots=()):
         real, sync = _tagger_of(tagger)
         if real._t.closed():
             raise RuntimeError("the time tagger has been freed")
         self._tagger = real
+        self._slots = set(slots)
         self._h = make(real._t, sync is None)   # Swabian: measurements start at creation unless synchronized
+        real._users.add(self)
         if sync is not None:
             sync.registerMeasurement(self)
 
@@ -695,7 +777,7 @@ class Countrate(_Measurement):
     def __init__(self, tagger, channels):
         chs = _channels(channels, "channel", _real(tagger))
         self._config = {"channels": chs}
-        self._init(tagger, lambda t, auto: _core.Countrate(t, chs, auto))
+        self._init(tagger, lambda t, auto: _core.Countrate(t, chs, auto), chs)
 
     def getData(self):
         return self._h.data()
@@ -712,7 +794,7 @@ class Counter(_Measurement):
         chs = _channels(channels, "channel", _real(tagger))
         bw, n = _ps(binwidth, "binwidth"), _int(n_values, "n_values")
         self._config = {"channels": chs, "binwidth": bw, "n_values": n}
-        self._init(tagger, lambda t, auto: _core.Counter(t, chs, bw, n, auto))
+        self._init(tagger, lambda t, auto: _core.Counter(t, chs, bw, n, auto), chs)
 
     def getData(self, rolling=True):
         return self._h.data(bool(rolling))
@@ -737,7 +819,7 @@ class Correlation(_Measurement):
         c2 = c1 if _int(channel_2, "channel_2") == CHANNEL_UNUSED else _channel(channel_2, "channel_2", real)
         bw, n = _ps(binwidth, "binwidth"), _int(n_bins, "n_bins")
         self._config = {"channel_1": c1, "channel_2": c2, "binwidth": bw, "n_bins": n}
-        self._init(tagger, lambda t, auto: _core.Correlation(t, c1, c2, bw, n, auto))
+        self._init(tagger, lambda t, auto: _core.Correlation(t, c1, c2, bw, n, auto), (c1, c2))
 
     def getData(self):
         return self._h.data()
@@ -759,7 +841,7 @@ class Histogram(_Measurement):
         start = click if _int(start_channel, "start_channel") == CHANNEL_UNUSED else _channel(start_channel, "start_channel", real)
         bw, n = _ps(binwidth, "binwidth"), _int(n_bins, "n_bins")
         self._config = {"click_channel": click, "start_channel": start, "binwidth": bw, "n_bins": n}
-        self._init(tagger, lambda t, auto: _core.Histogram(t, click, start, bw, n, auto))
+        self._init(tagger, lambda t, auto: _core.Histogram(t, click, start, bw, n, auto), (click, start))
 
     def getData(self):
         return self._h.data()
@@ -779,7 +861,7 @@ class HistogramND(_Measurement):
         bws = [_ps(b, "binwidths") for b in (binwidths if np.ndim(binwidths) else [binwidths])]
         ns = [_int(n, "n_bins") for n in (n_bins if np.ndim(n_bins) else [n_bins])]
         self._config = {"start_channel": start, "stop_channels": stops, "binwidths": bws, "n_bins": ns}
-        self._init(tagger, lambda t, auto: _core.HistogramND(t, start, stops, bws, ns, auto))
+        self._init(tagger, lambda t, auto: _core.HistogramND(t, start, stops, bws, ns, auto), [start, *stops])
 
     def getData(self):
         return self._h.data()
@@ -791,9 +873,12 @@ class HistogramND(_Measurement):
 class TimeTagStreamBuffer:
     """What TimeTagStream.getData() returns (all arrays copies, in memory only)."""
 
-    def __init__(self, buf):
+    def __init__(self, buf, tagger=None):
         self._timestamps = buf.timestamps()
         self._channels = buf.channels()
+        if _pulse_width_mode(tagger) and self._channels.size:   # core 3, 4 -> -1, -2 (falling edges of 1, 2)
+            for slot, name in _SLOT_NAME.items():
+                self._channels[self._channels == slot] = name
         self._types = buf.types()
         self._missed = buf.missed()
         self.size = int(buf.size())
@@ -825,7 +910,7 @@ class TimeTagStream(_Measurement):
         n = _int(n_max_events, "n_max_events")
         chs = _channels(channels, "channel", _real(tagger))
         self._config = {"n_max_events": n, "channels": chs}
-        self._init(tagger, lambda t, auto: _core.TimeTagStream(t, n, chs, auto))
+        self._init(tagger, lambda t, auto: _core.TimeTagStream(t, n, chs, auto), chs)
 
     def getData(self):
         buf = self._h.take()
@@ -833,10 +918,78 @@ class TimeTagStream(_Measurement):
             _banner(_TITLES["stream_full"],
                     f"{buf.lost} tags were discarded because more than n_max_events="
                     f"{self._config['n_max_events']} arrived between getData() calls.")
-        return TimeTagStreamBuffer(buf)
+        return TimeTagStreamBuffer(buf, self._tagger)
 
     def getCounts(self):
         return int(self._h.counts())
+
+
+class PulseWidth(_Measurement):
+    """Pulse widths (Dantagger only, not a Swabian class): start-stop pairs of a
+    rising and a falling channel.  Made for pulse-width mode::
+
+        tagger.setPulseWidthMode(True)
+        pw = PulseWidth(tagger, 1, binwidth=10, n_bins=10000)   # widths of input-1 pulses, up to 100 ns
+        pw.startFor(int(1e12)); pw.waitUntilFinished()
+        print(pw.getMean(), pw.getStd(), pw.getCount())
+
+    falling_channel defaults to -rising_channel (pulse-width mode).  Any other
+    pair works too, e.g. ``PulseWidth(tagger, 1, 3)`` with one signal split
+    into inputs 1 and 3 (input 3 is wired inverted on the board).
+
+    Each falling tag pairs with the rising tag waiting before it; a second
+    rising tag replaces a waiting one (getStats()["replaced"]), and a falling
+    tag with none waiting is unpaired.  getData() is a histogram of the widths
+    in bins [k*binwidth, (k+1)*binwidth); getMean() / getStd() (sample
+    standard deviation) / getMin() / getMax() cover every pair, also those
+    beyond the bins, exactly (no binning)."""
+    _kind = "PulseWidth"
+
+    def __init__(self, tagger, rising_channel=1, falling_channel=None, binwidth=10, n_bins=10000):
+        real = _real(tagger)
+        if falling_channel is None:
+            r = _int(rising_channel, "rising_channel")
+            if not _pulse_width_mode(real):
+                raise ValueError("PulseWidth without falling_channel needs pulse-width mode "
+                                 "(tagger.setPulseWidthMode(True)); or name the falling channel, e.g. 3 for a "
+                                 "signal split into inputs 1 and 3 (input 3 is inverted on the board)")
+            falling_channel = -r
+        rise = _channel(rising_channel, "rising_channel", real)
+        fall = _channel(falling_channel, "falling_channel", real)
+        if rise == fall:
+            raise ValueError("rising_channel and falling_channel must differ")
+        bw, n = _ps(binwidth, "binwidth"), _int(n_bins, "n_bins")
+        self._config = {"rising_channel": _channel_name(real, rise), "falling_channel": _channel_name(real, fall),
+                        "binwidth": bw, "n_bins": n}
+        self._init(tagger, lambda t, auto: _core.PulseWidth(t, rise, fall, bw, n, auto), (rise, fall))
+
+    def getData(self):
+        return self._h.data()
+
+    def getIndex(self):
+        return self._h.index()
+
+    def getStats(self):
+        """count, mean, std, min, max (ps) and the pairing counters (rising, falling, unpaired, replaced,
+        out_of_range)."""
+        return dict(self._h.stats())
+
+    def getCount(self):
+        return int(self._h.stats()["count"])
+
+    def getMean(self):
+        """Mean width in ps (NaN before the first pulse)."""
+        return float(self._h.stats()["mean"])
+
+    def getStd(self):
+        """Sample standard deviation of the widths in ps (NaN below two pulses)."""
+        return float(self._h.stats()["std"])
+
+    def getMin(self):
+        return int(self._h.stats()["min"])
+
+    def getMax(self):
+        return int(self._h.stats()["max"])
 
 
 # ---------------------------------------------------------------------------
@@ -875,9 +1028,11 @@ class Coincidences:
             raise ValueError("one of the groups is empty")
         groups = [_channels(g, "coincidence channel", real) for g in groups]
         self._tagger = real
+        self._slots = {c for g in groups for c in g}
         self._hs = []
         for g in groups:
             self._hs.append(_core.Coincidence(real._t, g, w))
+        real._users.add(self)
         self._config = {"groups": groups, "coincidenceWindow": w, "timestamp": ts.name}
 
     def getChannels(self):

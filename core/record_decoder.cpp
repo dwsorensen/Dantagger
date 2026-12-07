@@ -16,7 +16,7 @@ RecordDecoder::RecordDecoder(DecoderConfig config) { set_config(config); }
 void RecordDecoder::set_config(const DecoderConfig& config) {
     if (config.divisions == 0 || config.lsb_ps <= 0 || config.ref_bits < 1 || config.ref_bits > 24 ||
         config.stop_bits < 14 || config.stop_bits > 20 || config.coarse_ps <= 0 || config.latency_spread_ps < 0 ||
-        config.coarse_uncertainty_ps < 0)
+        config.coarse_uncertainty_ps < 0 || config.hold_ps < 0)
         throw std::invalid_argument("invalid decoder configuration");
     cfg_ = config;
     ref_period_ps_ = static_cast<double>(cfg_.divisions) * static_cast<double>(cfg_.lsb_ps);
@@ -24,8 +24,8 @@ void RecordDecoder::set_config(const DecoderConfig& config) {
     wrap_ps_ = (std::int64_t{1} << cfg_.ref_bits) * static_cast<std::int64_t>(cfg_.divisions) * cfg_.lsb_ps;
     inv_wrap_ps_ = 1.0 / static_cast<double>(wrap_ps_);
     coarse_ps_ = cfg_.coarse_ps;
-    spread_ps_ = static_cast<double>(cfg_.latency_spread_ps + cfg_.coarse_uncertainty_ps);
-    margin_ps_ = kMarginPs + cfg_.coarse_uncertainty_ps;
+    spread_ps_ = static_cast<double>(cfg_.latency_spread_ps + cfg_.coarse_uncertainty_ps + cfg_.hold_ps);
+    margin_ps_ = kMarginPs + cfg_.coarse_uncertainty_ps + cfg_.hold_ps;
     // Fast path (ratio taken as 1) while spread + 2e-4 * dc stays below the safe fraction of a wrap.
     fast_dc_limit_ = std::max<std::int64_t>(
         1, static_cast<std::int64_t>((kSafeFraction * static_cast<double>(wrap_ps_) - spread_ps_) / 2e-4 /
@@ -154,6 +154,7 @@ void RecordDecoder::feed(std::uint64_t raw, RawChunk& chunk) {
         ++stats_.order_fixes;
         t = last_raw_ch_[channel];
     }
+    if (t < watermark_) ++stats_.late;   // the merger moves it up to what it already emitted
     have_ch_[channel] = true;
     last_raw_ch_[channel] = t;
     last_tgpx_ = tgpx;

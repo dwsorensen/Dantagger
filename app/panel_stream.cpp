@@ -18,7 +18,7 @@ namespace {
 
 class StreamPanel final : public Panel {
 public:
-    explicit StreamPanel(int id) : Panel(Kind::stream, id) { run_s = 1.0; }
+    StreamPanel(int id, int number) : Panel(Kind::stream, id, number) { run_s = 1.0; }
 
 protected:
     std::shared_ptr<dt::Measurement> make(dt::Tagger&) override {
@@ -148,7 +148,7 @@ protected:
                     const auto n = counts_[static_cast<std::size_t>(c - 1)];
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::TextColored(ui::channel_colour(c), "%d", c);
+                    ImGui::TextColored(ui::channel_colour(c), "%s", ui::channel_label(c));
                     ImGui::PushFont(ui::fonts.mono);
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(ui::fmt_count(n).c_str());
@@ -203,7 +203,8 @@ protected:
                     const auto& t = tags_[i];
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::TextColored(ui::channel_colour(t.channel), "%d", t.channel);
+                    ImGui::TextColored(ui::channel_colour(t.channel), "%s",
+                                       t.channel <= dt::kNumChannels ? ui::channel_label(t.channel) : std::to_string(t.channel).c_str());
                     ImGui::PushFont(ui::fonts.mono);
                     ImGui::TableNextColumn();
                     ImGui::Text("%lld", static_cast<long long>(t.time));
@@ -250,6 +251,6 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Panel> make_stream_panel(int id) { return std::make_unique<StreamPanel>(id); }
+std::unique_ptr<Panel> make_stream_panel(int id, int number) { return std::make_unique<StreamPanel>(id, number); }
 
 }  // namespace app

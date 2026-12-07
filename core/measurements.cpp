@@ -456,4 +456,78 @@ StreamBuffer TimeTagStream::take() {
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// PulseWidth
+// ---------------------------------------------------------------------------
+PulseWidth::PulseWidth(int rising_channel, int falling_channel, timestamp_t binwidth, int n_bins)
+    : rising_(rising_channel), falling_(falling_channel), binwidth_(binwidth) {
+    check_tag_channel(rising_);
+    check_tag_channel(falling_);
+    if (rising_ == falling_) throw std::invalid_argument("PulseWidth: the rising and falling channels must differ");
+    check_bins(binwidth, n_bins, "PulseWidth");
+    range_ = binwidth * n_bins;
+    div_ = FastDiv(binwidth);
+    hist_.assign(static_cast<std::size_t>(n_bins), 0);
+}
+
+void PulseWidth::process(const timestamp_t* t, const std::int8_t* ch, std::size_t n, timestamp_t, timestamp_t) {
+    const std::int8_t rise = static_cast<std::int8_t>(rising_), fall = static_cast<std::int8_t>(falling_);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::int8_t c = ch[i];
+        if (c == rise) {
+            ++rising_seen_;
+            if (waiting_ != kUnset) ++replaced_;
+            waiting_ = t[i];
+        } else if (c == fall) {
+            ++falling_seen_;
+            if (waiting_ == kUnset) {
+                ++unpaired_;
+                continue;
+            }
+            const timestamp_t w = t[i] - waiting_;   // >= 0: tags are time-ordered
+            waiting_ = kUnset;
+            if (w < range_) ++hist_[static_cast<std::size_t>(div_(w))];
+            else ++out_of_range_;
+            if (count_ == 0 || w < min_) min_ = w;
+            if (count_ == 0 || w > max_) max_ = w;
+            ++count_;
+            sum_ += w;
+            sum2_ += static_cast<int128_t>(w) * w;
+        }
+    }
+}
+
+void PulseWidth::clear_data() {
+    std::fill(hist_.begin(), hist_.end(), 0);
+    count_ = rising_seen_ = falling_seen_ = unpaired_ = replaced_ = out_of_range_ = 0;
+    sum_ = sum2_ = 0;
+    min_ = max_ = 0;
+}
+
+double PulseWidth::mean_ps() const {
+    if (count_ == 0) return std::nan("");
+    return static_cast<double>(static_cast<long double>(sum_) / static_cast<long double>(count_));
+}
+
+double PulseWidth::std_ps() const {
+    if (count_ < 2) return std::nan("");
+    // n * sum(w^2) - sum(w)^2 is exact in 128 bits for any realistic run.
+    const auto n = static_cast<int128_t>(count_);
+    const int128_t num = n * sum2_ - sum_ * sum_;
+    const long double var = static_cast<long double>(num) / (static_cast<long double>(count_) * static_cast<long double>(count_ - 1));
+    return static_cast<double>(std::sqrt(std::max<long double>(0.0L, var)));
+}
+
+std::vector<std::int32_t> PulseWidth::data() const {
+    std::vector<std::int32_t> out(hist_.size());
+    for (std::size_t i = 0; i < hist_.size(); ++i) out[i] = sat32(hist_[i]);
+    return out;
+}
+
+std::vector<timestamp_t> PulseWidth::index() const {
+    std::vector<timestamp_t> out(hist_.size());
+    for (std::size_t k = 0; k < out.size(); ++k) out[k] = static_cast<timestamp_t>(k) * binwidth_;
+    return out;
+}
+
 }  // namespace dt

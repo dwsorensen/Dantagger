@@ -19,6 +19,7 @@ struct PagesState {
     bool ddr{true};                     // release 2 only
     std::array<bool, 4> channels{{true, true, true, true}};
     int hires{0};
+    bool pulse_width{false};            // CHANNEL_COMBINE 2
     bool test_pattern{false};
     bool synced_from_board{false};      // the inputs start at what the board has
     // LVDS

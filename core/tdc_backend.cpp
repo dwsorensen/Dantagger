@@ -158,11 +158,12 @@ void RecordQueue::close() {
 // Frame policy and descriptions
 // ---------------------------------------------------------------------------
 tdcctl::GpxConfig policy_gpx_config(const tdcctl::LinkTiming& timing, double refclk_hz, int high_resolution,
-                                    int ref_bits_override, int stop_bits_override, bool ddr) {
+                                    int ref_bits_override, int stop_bits_override, bool ddr, int channel_combine) {
     tdcctl::GpxConfig c;
-    c.channel_mask = 0xF;
+    c.channel_mask = 0xF;   // pulse-width mode too: channels 3 and 4 time the falling edges (HIT_ENA 3, 4)
     c.lvds_out = true;
     c.high_resolution = high_resolution;
+    c.channel_combine = channel_combine;
     c.refclk_divisions = tdcctl::GpxConfig::divisions_for(refclk_hz, 1.0);
     if (timing.release2()) {
         c.ddr = ddr;
@@ -176,6 +177,25 @@ tdcctl::GpxConfig policy_gpx_config(const tdcctl::LinkTiming& timing, double ref
     }
     (void)c.bytes();   // validates
     return c;
+}
+
+std::string pulse_width_problem(const tdcctl::Response& st, double refclk_hz, timestamp_t max_width_ps) {
+    const auto& l = st.lvds;
+    if (((st.gpx.written[1] >> 4U) & 3U) != kPulseWidthCombine || !l.format_valid) return {};
+    const double wrap_us = std::ldexp(1.0, l.ref_bits) / refclk_hz * 1e6;
+    const double hold_us = static_cast<double>(max_width_ps) * 1e-6;
+    const double latency_us = tdcctl::max_result_latency_us(l.timing, l.divider_code(), l.ddr, l.ref_bits + l.stop_bits,
+                                                            st.gpx.written[1] >> 6U);
+    // The decoder unwraps the index safely while the prediction error stays
+    // below 0.45 wrap; a factor 4 keeps well inside that (as min_ref_index_bits).
+    if (wrap_us >= 4.0 * (latency_us + hold_us)) return {};
+    char buf[300];
+    std::snprintf(buf, sizeof buf,
+                  "pulse-width mode: the %d-bit reference index wraps every %.4g us, too short for pulses up to %.4g us "
+                  "(the GPX2 holds a rising edge until its falling edge is in): use a longer reference index (the "
+                  "default 24-bit frame wraps every 2.1 s) or a shorter max pulse width",
+                  l.ref_bits, wrap_us, hold_us);
+    return buf;
 }
 
 std::string release_name(std::uint32_t design_version) {
@@ -379,7 +399,7 @@ tdcctl::GpxConfig TdcBackend::policy_config() {
     const auto cache = read_cache(state_path());   // release 2: SDR or DDR as the last calibration
     try {
         return policy_gpx_config(st.lvds.timing, refclk_hz_, high_resolution_, ref_override_, stop_override_,
-                                 cache.valid ? cache.ddr : true);
+                                 cache.valid ? cache.ddr : true, channel_combine_);
     } catch (const std::exception& e) {
         throw DeviceError(std::string("GPX2 frame: ") + e.what());
     }
@@ -453,6 +473,8 @@ std::string TdcBackend::run_setup(bool force_calibrate) {
 void TdcBackend::lifecycle(const TdcOptions& options) {
     if (options.setup == SetupMode::none) {
         lclkin_off();
+        // Keep what the board does (a later "Set up the board" keeps the mode).
+        if (current_pulse_width()) channel_combine_ = kPulseWidthCombine;
         setup_action_ = "none";
         setup_message_ = set_up() ? "board configured and calibrated" : "board not set up (configure and calibrate it)";
         return;
@@ -507,6 +529,38 @@ void TdcBackend::set_resolution(int factor) {
     configure_gpx(policy_config());
 }
 
+bool TdcBackend::current_pulse_width() {
+    return ((last_status().gpx.written[1] >> 4U) & 3U) == kPulseWidthCombine;
+}
+
+void TdcBackend::set_pulse_width(bool on, timestamp_t max_width_ps) {
+    if (max_width_ps <= 0 || max_width_ps > kMaxMaxPulseWidthPs)
+        throw std::invalid_argument("the max pulse width must be > 0 and at most 100 ms");
+    const int combine = on ? kPulseWidthCombine : 0;
+    if (on) {   // refuse before touching the board if the frame cannot hold such pulses
+        tdcctl::Response probe = last_status();
+        const auto config = policy_gpx_config(probe.lvds.timing, refclk_hz_, high_resolution_, ref_override_, stop_override_,
+                                              probe.lvds.format_valid ? probe.lvds.ddr : true, combine);
+        probe.gpx.written = config.bytes();
+        probe.lvds.format_valid = true;
+        probe.lvds.ref_bits = config.ref_index_bits;
+        probe.lvds.stop_bits = config.stop_bits;
+        probe.lvds.ddr = config.ddr;
+        if (const auto problem = pulse_width_problem(probe, refclk_hz_, max_width_ps); !problem.empty())
+            throw std::invalid_argument(problem);
+    }
+    max_pulse_width_ps_ = max_width_ps;
+    const int before = channel_combine_;
+    channel_combine_ = combine;
+    if (current_pulse_width() == on && before == combine) return;   // the board already has it
+    try {
+        configure_gpx(policy_config());
+    } catch (...) {
+        channel_combine_ = before;
+        throw;
+    }
+}
+
 timestamp_t TdcBackend::min_deadtime() const {
     // GPX2 minimum pulse-to-pulse spacing tPPS (datasheet v1-03).
     const int code = last_status().gpx.written[1] >> 6U;
@@ -522,6 +576,10 @@ std::string TdcBackend::info() {
     if (d3xx_) o << "  USB: " << usb_note_ << "\n";
     o << "  setup: " << setup_message_ << "\n";
     o << "  GPX2: " << tdcctl::describe_gpx_config(st.gpx.written) << "\n";
+    if (((st.gpx.written[1] >> 4U) & 3U) == kPulseWidthCombine)
+        o << "  pulse-width mode: inputs 1 and 2 on both edges (channels 1, 2 rising; -1, -2 falling), inputs 3 and 4 "
+             "off; pulses up to "
+          << static_cast<double>(max_pulse_width_ps_) * 1e-6 << " us\n";
     o << "  capture: " << describe_capture(st) << "\n";
     o << "  records: " << describe_records(st, compact_mode_) << "\n";
     o << "  clock ratio " << decoder_.ratio() << " (+-" << decoder_.ratio_uncertainty() << ")\n";
@@ -559,6 +617,8 @@ RunInfo TdcBackend::make_run_info(const tdcctl::Response& st) const {
     i.bit_phase = st.lvds.bit_phase();
     i.lvds_phase = st.lvds.phase_step();
     i.gpx_registers = st.gpx.written;
+    i.channel_combine = static_cast<int>((st.gpx.written[1] >> 4U) & 3U);
+    i.max_pulse_width_ps = i.channel_combine == kPulseWidthCombine ? max_pulse_width_ps_ : 0;
     for (int c = 0; c < kNumChannels; ++c) {
         i.trigger_v[static_cast<std::size_t>(c)] = tdcctl::threshold_volts(st.board.dac_codes[static_cast<std::size_t>(c)]);
         i.hysteresis_ohm[static_cast<std::size_t>(c)] = tdcctl::wiper_ohms(st.board.wiper(c));
@@ -595,6 +655,9 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
                           "button, or reopen it from Python)");
     if (st.gpx.test_pattern()) throw DeviceError("the TDC-GPX2 is sending its LVDS test pattern: configure it without");
     if (const auto problem = tdcctl::capture_problem(st, refclk_hz_); !problem.empty()) throw DeviceError(problem);
+    if (const auto problem = pulse_width_problem(st, refclk_hz_, max_pulse_width_ps_); !problem.empty())
+        throw DeviceError(problem);
+    const bool pulse_width = ((st.gpx.written[1] >> 4U) & 3U) == kPulseWidthCombine;
     const bool compact = run_uses_compact(st, compact_mode_);
     {
         DecoderConfig dc;
@@ -612,6 +675,7 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
         // Compact events carry the last marker's coarse time: up to one TIME
         // period plus the FPGA's 8-cycle hold early.
         if (compact) dc.coarse_uncertainty_ps = static_cast<timestamp_t>(tdcctl::kTimeMarkTicks + 16) * dc.coarse_ps;
+        if (pulse_width) dc.hold_ps = max_pulse_width_ps_;
         decoder_.set_config(dc);
     }
     engine.set_saturation_limit(readout_limit_of(st));
@@ -628,6 +692,7 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
     tdcctl::LclkinScope lclk(*session_, true);
     decoder_.begin_run();
     const auto dropped_before = decoder_.stats().dropped;
+    const auto late_before = decoder_.stats().late;
     const std::uint64_t push_ticks = static_cast<std::uint64_t>(1e6 / st.lvds.timing.coarse_tick_ns);   // 1 ms
 
     // Two threads (user, 2026-10-22): this one only receives (USB reads, frame
@@ -638,6 +703,27 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
     RecordQueue queue(kRecordQueueBytes);
     std::atomic<bool> decode_failed{false};
     std::string decode_error;
+    // Tags behind the watermark (pulse-width mode: a pulse longer than the
+    // max pulse width) are reported while the run goes on, at most once a second.
+    std::uint64_t late_reported = late_before;
+    std::chrono::steady_clock::time_point late_warned{};
+    auto report_late = [&](bool final_report) {
+        const std::uint64_t late = decoder_.stats().late;
+        if (late == late_reported) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (!final_report && now - late_warned < std::chrono::seconds(1)) return;
+        char why[300] = "";
+        if (pulse_width)
+            std::snprintf(why, sizeof why,
+                          " (pulse-width mode: pulses longer than the max pulse width of %g us? Raise it: Python "
+                          "setPulseWidthMode(True, max_pulse_width), app: longest pulse. Widths measured meanwhile are "
+                          "too short)",
+                          static_cast<double>(max_pulse_width_ps_) * 1e-6);
+        engine.log().push("late", std::to_string(late - late_reported) +
+                                      " tags arrived later than the decoder allowed and were moved forward in time" + why);
+        late_reported = late;
+        late_warned = now;
+    };
     std::thread decode_thread([&] {
         set_thread_name("dt-decode");
         RawChunk chunk;
@@ -645,6 +731,7 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
         std::uint64_t last_push_coarse = 0;
         bool have_taps = false;
         auto push = [&] {
+            report_late(false);
             chunk.watermark = decoder_.watermark();
             engine.push(std::move(chunk));
             chunk = RawChunk{};
@@ -739,6 +826,7 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
                                               " events dropped in this run, more than its OVERFLOW markers counted (" +
                                               std::to_string(marked) + "; markers saturate at 4095 each)");
     }
+    report_late(true);
     if (result.compact_invalid > 0)
         engine.log().push("compact", std::to_string(result.compact_invalid) +
                                          " events had a stop result the compact format cannot carry (>= 258048) and "

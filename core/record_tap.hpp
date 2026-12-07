@@ -37,6 +37,11 @@ struct RunInfo {
     // coarse time of the last marker, up to coarse_uncertainty_ticks early).
     int record_format{1};
     std::uint64_t coarse_uncertainty_ticks{0};
+    // Pulse-width mode (GPX2 CHANNEL_COMBINE 2): channels 3 and 4 hold the
+    // falling edges of inputs 1 and 2; rising edges may arrive up to
+    // max_pulse_width_ps late (DecoderConfig::hold_ps).
+    int channel_combine{0};
+    std::int64_t max_pulse_width_ps{0};
 };
 
 struct RunEnd {

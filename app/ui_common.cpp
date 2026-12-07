@@ -1,4 +1,5 @@
 #include "ui_common.hpp"
+#include "tdcctl/tdc_protocol.hpp"
 
 #include <implot.h>
 #include <portable-file-dialogs.h>
@@ -226,11 +227,56 @@ double hysteresis_mv(double ohms) {
     return mv[k] + (mv[k + 1] - mv[k]) * (ohms - r[k]) / (r[k + 1] - r[k]);
 }
 
+namespace {
+constexpr double kHysMinOhms = tdcctl::kWiperOhms;
+constexpr double kHysMaxOhms = tdcctl::kWiperOhms + tdcctl::kRheostatOhms;
+// Slider position 0 (max resistance, least hysteresis) .. 1 (min resistance, most).
+double hys_position(double ohms) {
+    return std::log(kHysMaxOhms / std::clamp(ohms, kHysMinOhms, kHysMaxOhms)) / std::log(kHysMaxOhms / kHysMinOhms);
+}
+// The rheostat step nearest to a slider position.
+double hys_step_ohms(double position) {
+    const double ohms = kHysMaxOhms * std::pow(kHysMinOhms / kHysMaxOhms, std::clamp(position, 0.0, 1.0));
+    return tdcctl::wiper_ohms(tdcctl::wiper_code(std::clamp(ohms, kHysMinOhms, kHysMaxOhms)));
+}
+}  // namespace
+
+bool hysteresis_slider(const char* id, double* ohms, float width) {
+    static std::map<ImGuiID, float> dragging;   // position while the slider is held
+    const ImGuiID key = ImGui::GetID(id);
+    float pos = static_cast<float>(hys_position(*ohms));
+    if (const auto d = dragging.find(key); d != dragging.end()) pos = d->second;
+    char label[32];   // no '%': ImGui shows it as it is
+    std::snprintf(label, sizeof label, "%.1f mV", hysteresis_mv(hys_step_ohms(pos)));
+    if (width != 0.0f) ImGui::SetNextItemWidth(width);
+    ImGui::SliderFloat(id, &pos, 0.0f, 1.0f, label,
+                       ImGuiSliderFlags_NoInput | ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_AlwaysClamp);
+    const bool released = ImGui::IsItemDeactivatedAfterEdit();
+    if (ImGui::IsItemActive()) dragging[key] = pos;
+    else dragging.erase(key);
+    if (!released) return false;
+    const double next = hys_step_ohms(pos);
+    if (std::fabs(next - *ohms) < 0.5) return false;
+    *ohms = next;
+    return true;
+}
+
 const char* kHysteresisHelp =
     "The setting is the TLV3901's HYS resistance: LOWER resistance = MORE hysteresis (datasheet typ. at 5 V: 0 Ω 47.5 mV, "
     "0.8 kΩ 16.5 mV, 4 kΩ and above 1 mV; the mV shown is interpolated and rough). With little hysteresis, noise at the "
     "trigger makes the comparator chatter (many false counts). With a lot, the output only resets when the input falls "
-    "about half the hysteresis below the trigger: if the signal's baseline never gets that low, nothing is counted.";
+    "about half the hysteresis below the trigger: if the signal's baseline never gets that low, nothing is counted.\n\n"
+    "The slider sets the resistance (75 … 5075 Ω, the rheostat's 257 steps) and shows the hysteresis it gives; it is "
+    "applied when you let go. Above 4 kΩ the datasheet gives only the 1 mV floor.";
+
+bool g_pulse_width = false;
+
+const char* channel_label(int channel) {
+    static const char* normal[4] = {"1", "2", "3", "4"};
+    static const char* pulse[4] = {"1", "2", "-1", "-2"};
+    const int i = std::clamp(channel, 1, 4) - 1;
+    return g_pulse_width ? pulse[i] : normal[i];
+}
 
 ImVec4 channel_colour(int channel) {
     static const ImVec4 k[4] = {ImVec4(0.33f, 0.56f, 1.00f, 1.0f), ImVec4(0.30f, 0.82f, 0.52f, 1.0f),

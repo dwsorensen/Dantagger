@@ -44,6 +44,11 @@ struct DecoderConfig {
     timestamp_t coarse_ps{10'000};       // FPGA coarse tick (LinkTiming::coarse_tick_ns)
     timestamp_t latency_spread_ps{2'000'000};   // worst-case readout latency difference (tdcctl::max_result_latency_us)
     timestamp_t coarse_uncertainty_ps{0};       // how much earlier an event's coarse time can be (compact records)
+    // Pulse-width mode: the GPX2 holds a rising edge until the falling edge of
+    // the same pulse is in, so an event can reach the FPGA up to the longest
+    // pulse width later than usual.  Added to the prediction error and to the
+    // watermark margin.
+    timestamp_t hold_ps{0};
 };
 
 struct DecoderStats {
@@ -53,6 +58,7 @@ struct DecoderStats {
     std::uint64_t reanchors{0};
     std::uint64_t corrupt{0};          // stop result >= divisions
     std::uint64_t order_fixes{0};      // an event earlier than the previous one of its channel
+    std::uint64_t late{0};             // an event behind the watermark already given out (it is moved forward to it)
 };
 
 class RecordDecoder {

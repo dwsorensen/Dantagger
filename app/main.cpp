@@ -135,7 +135,8 @@ struct App {
     std::vector<std::unique_ptr<app::Panel>> panels;
     std::vector<bool> own_window;          // per panel: floats in its own OS window
     std::vector<int> undock_frames;        // per panel: frames left to force the undocked position
-    int next_id{1};
+    std::vector<std::string> forget;       // windows of closed panels: their layout is cleared next frame
+    int next_id{1};                        // internal window key, never reused (ImGui/ImPlot state is per key)
     app::PagesState pages;
     PageWin cmp{"Comparator###page_cmp", "Comparator", true};
     PageWin tdc{"TDC-GPX2 & LVDS###page_tdc", "TDC-GPX2 & LVDS", true};
@@ -147,10 +148,23 @@ struct App {
 
     explicit App(app::Device& d) : dev(d) {}
 
-    app::Panel& add_panel(Kind kind, int id = 0) {
-        if (id <= 0) id = next_id;
+    // A closed panel leaves nothing behind (user 2026-12-03): a new panel is
+    // numbered (its title) with the lowest number no open panel has.  Its
+    // internal key (window name, ImGui and ImPlot state) is never reused, so
+    // nothing of a closed panel's windows or plots carries over.
+    app::Panel& add_panel(Kind kind, int id = 0, int number = 0) {
+        auto key_taken = [&](int n) {
+            return std::any_of(panels.begin(), panels.end(), [n](const auto& p) { return p->id() == n; });
+        };
+        auto number_taken = [&](int n) {
+            return std::any_of(panels.begin(), panels.end(), [n](const auto& p) { return p->number() == n; });
+        };
+        if (id <= 0 || key_taken(id)) id = next_id;
+        while (key_taken(id)) ++id;
         next_id = std::max(next_id, id + 1);
-        panels.push_back(app::make_panel(kind, id));
+        if (number <= 0 || number_taken(number))
+            for (number = 1; number_taken(number);) ++number;
+        panels.push_back(app::make_panel(kind, id, number));
         own_window.push_back(false);
         undock_frames.push_back(0);
         focus = panels.back()->window_name();
@@ -173,11 +187,11 @@ void save_session(App& a) {
     kv.emplace_back("page.tdc", a.tdc.open ? "1" : "0");
     kv.emplace_back("page.scan", a.scan.open ? "1" : "0");
     kv.emplace_back("log", a.show_log ? "1" : "0");
-    kv.emplace_back("next_id", std::to_string(a.next_id));
     kv.emplace_back("panels", std::to_string(a.panels.size()));
     for (std::size_t i = 0; i < a.panels.size(); ++i) {
         const std::string p = "panel." + std::to_string(i) + ".";
         kv.emplace_back(p + "id", std::to_string(a.panels[i]->id()));
+        kv.emplace_back(p + "number", std::to_string(a.panels[i]->number()));
         kv.emplace_back(p + "own_window", a.own_window[i] ? "1" : "0");
         a.panels[i]->save(kv, p);
     }
@@ -197,11 +211,11 @@ void load_session(App& a) {
         const std::string p = "panel." + std::to_string(i) + ".";
         Kind k;
         if (!app::kind_from_key(app::kv_get(kv, p + "kind"), k)) continue;
-        auto& panel = a.add_panel(k, static_cast<int>(app::kv_num(kv, p + "id", 0)));
+        const int id = static_cast<int>(app::kv_num(kv, p + "id", 0));
+        auto& panel = a.add_panel(k, id, static_cast<int>(app::kv_num(kv, p + "number", id)));
         panel.load(kv, p);
         a.own_window.back() = app::kv_get(kv, p + "own_window") == "1";
     }
-    a.next_id = std::max(a.next_id, static_cast<int>(app::kv_num(kv, "next_id", a.next_id)));
     a.focus.clear();
 }
 
@@ -373,9 +387,9 @@ void draw_sidebar(App& a, app::AppContext& ctx, float width) {
         app::KeyValues kv;
         a.panels[static_cast<std::size_t>(duplicate)]->save(kv, "");
         auto& q = a.add_panel(kind);
-        const int qid = q.id();
+        const int qn = q.number();
         q.load(kv, "");
-        std::snprintf(q.title, sizeof q.title, "%s %d", app::kind_title(kind), qid);
+        std::snprintf(q.title, sizeof q.title, "%s %d", app::kind_title(kind), qn);
     }
     if (a.panels.empty()) ui::dim_text("none yet");
     if (ImGui::Button("+ New measurement", ImVec2(-1, 0))) ImGui::OpenPopup("##newm");
@@ -442,7 +456,7 @@ void rate_bar(App& a, app::AppContext& ctx) {
         ImGui::SameLine(c == 0 ? 280.0f : 0.0f, c == 0 ? -1.0f : 8.0f);
         ImGui::BeginGroup();
         ImGui::PushFont(ui::fonts.small);
-        ImGui::TextColored(ui::channel_colour(c + 1), "ch %d", c + 1);
+        ImGui::TextColored(ui::channel_colour(c + 1), "ch %s", ui::channel_label(c + 1));
         ImGui::PopFont();
         ImGui::PushFont(ui::fonts.mono);
         ImGui::TextColored(r.active ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : ui::c_dim(), "%s",
@@ -980,6 +994,77 @@ void build_selftest(SelfTest& t, App& a, app::AppContext*& ctx_ref, GLFWwindow* 
         }
         return true;
     });
+    // Pulse-width mode: the simulated input 1 pulses are 12.5 ns (+-15 ps) wide.
+    static int pw_phase = 0;
+    static int pw_frame = 0;
+    static double pw_started = 0;
+    step("pulse-width mode on; a Pulse width panel measures the 12.5 ns pulses", [=, &a, &t] {
+        if (t.frames == 1) {
+            for (auto& p : a.panels) p->stop(ctx());
+            pw_phase = 0;
+        }
+        if (pw_phase == 0) {
+            if (t.frames < 3 || !idle()) return false;
+            t.expect(!v().pulse_width, "pulse-width mode off before");
+            a.dev.set_pulse_width(true, 1'000'000'000);
+            pw_phase = 1;
+            pw_frame = t.frames;
+            return false;
+        }
+        if (pw_phase == 1) {
+            if (t.frames < pw_frame + 3 || !idle()) return false;
+            t.expect(v().pulse_width && ui::g_pulse_width, "the GPX2 is in pulse-width mode");
+            t.expect(std::string(ui::channel_label(3)) == "-1", "channel 3 is shown as -1");
+            app::KeyValues kv;
+            kv.emplace_back("a", "1");
+            kv.emplace_back("b", "3");
+            kv.emplace_back("binwidth_ps", "1");
+            kv.emplace_back("n_bins", "20000");
+            kv.emplace_back("fit", "1");
+            auto& p = a.add_panel(Kind::pulsewidth);
+            p.load(kv, "");
+            a.pending = Layout::tabs;
+            pw_phase = 2;
+            pw_frame = t.frames;
+            return false;
+        }
+        if (pw_phase == 2) {
+            if (t.frames < pw_frame + 3) return false;
+            a.focus = a.panels.back()->window_name();
+            a.panels.back()->start(ctx(), true);
+            t.expect(a.panels.back()->running(), "Pulse width panel running (" + a.panels.back()->error() + ")");
+            pw_started = t.elapsed();
+            pw_phase = 3;
+            return false;
+        }
+        if (t.elapsed() < pw_started + 2.5) return false;
+        auto& p = *a.panels.back();
+        const double mean = metric(p, "mean_ps"), sd = metric(p, "std_ps"), n = metric(p, "pulses");
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "12.5 ns +- 15 ps pulses: %.0f pulses, mean %.3f ps, std %.3f ps, fit FWHM %.1f ps", n, mean,
+                      sd, metric(p, "fit_fwhm_ps"));
+        // The std counts every pulse: the simulator's rare dark counts inside a detector pulse pair short and
+        // widen it; the fit (below) gives the 15 ps core.
+        t.expect(n > 1e4 && std::fabs(mean - 12'500) < 3 && sd > 14 && sd < 40, buf);
+        t.expect(metric(p, "unpaired") < 0.001 * n, "falling edges pair with rising ones");
+        t.expect(std::fabs(metric(p, "fit_fwhm_ps") - 2.3548 * 15) < 8, std::string("Gaussian fit of the widths: ") + buf);
+        if (pw_phase == 3) {
+            t.shot("16_pulse_width.png");
+            pw_phase = 4;
+            return false;
+        }
+        return true;
+    }, 60);
+    step("pulse-width mode off: four inputs again", [=, &a, &t] {
+        if (t.frames == 1) {
+            a.panels.back()->stop(ctx());
+            a.dev.set_pulse_width(false, 1'000'000'000);
+        }
+        if (t.frames < 4 || !idle()) return false;
+        t.expect(!v().pulse_width && !ui::g_pulse_width, "pulse-width mode off");
+        t.expect(v().policy_frame, "the policy configuration is in use again");
+        return true;
+    });
     step("stop all; trigger scan on channels 1 and 2", [=, &a, &t] {
         if (t.frames == 1) {
             for (auto& p : a.panels) p->stop(ctx());
@@ -1021,6 +1106,63 @@ void build_selftest(SelfTest& t, App& a, app::AppContext*& ctx_ref, GLFWwindow* 
         t.expect(app::kv_get(ch, "trigger_v.3") == "0.30000", "channel settings persisted");
         return true;
     });
+    step("close a panel: forgotten (layout gone, its number free again, a fresh key)", [=, &a, &t] {
+        static int old_id = 0, old_number = 0;
+        static std::size_t before = 0;
+        static std::string old_name;
+        static Kind kind{};
+        if (t.frames == 1) {
+            app::Panel& p = *a.panels.back();
+            old_id = p.id();
+            old_number = p.number();
+            old_name = p.window_name();
+            kind = p.kind();
+            before = a.panels.size();
+            const std::string ini = ImGui::SaveIniSettingsToMemory();   // the window has settings now
+            t.expect(ini.find("###panel" + std::to_string(old_id) + "]") != std::string::npos, "the panel's layout was in the ini");
+            p.open = false;
+        }
+        if (t.frames < 4) return false;
+        if (t.frames == 4) {
+            t.expect(a.panels.size() + 1 == before, "the panel is gone");
+            const std::string ini = ImGui::SaveIniSettingsToMemory();
+            t.expect(ini.find("###panel" + std::to_string(old_id) + "]") == std::string::npos, "its layout is gone from the ini");
+            auto& q = a.add_panel(kind);
+            t.expect(q.number() == old_number, "a new panel takes the closed one's number");
+            t.expect(q.id() != old_id, "with a fresh internal key (no ImGui / ImPlot state carried over)");
+            t.expect(q.window_name() != old_name, "a different window");
+            q.open = false;
+        }
+        return t.frames > 6 && a.panels.size() + 1 == before;
+    });
+    step("hysteresis slider: a click applies a rheostat step, shown in mV", [=, &a, &t] {
+        static double was = 0;
+        if (t.frames == 1) {
+            was = a.dev.channels().hysteresis_ohm[0];
+            a.cmp.open = true;
+            a.focus = a.cmp.name;
+        }
+        if (t.frames == 6) {   // 3/4 along the slider: about 200 Ω (≈40 mV)
+            const auto r = ui::g_probes["hysteresis_1"];
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(r.first.x + 0.75f * (r.second.x - r.first.x), (r.first.y + r.second.y) / 2);
+            io.AddMouseButtonEvent(0, true);
+        }
+        if (t.frames == 8) ImGui::GetIO().AddMouseButtonEvent(0, false);
+        if (t.frames == 10) ImGui::GetIO().AddMousePosEvent(-1, -1);
+        if (t.frames < 10) return false;
+        const double now = a.dev.channels().hysteresis_ohm[0];
+        const auto st = a.dev.view().state;
+        if ((std::fabs(now - was) < 1 || !st || std::fabs(tdcctl::wiper_ohms(st->board.wiper(0)) - now) > 0.5) && t.elapsed() < 8)
+            return false;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "channel 1 hysteresis %.1f Ω (≈%.1f mV), was %.1f Ω", now, ui::hysteresis_mv(now), was);
+        t.expect(now > 120 && now < 320, buf);
+        t.expect(std::fabs(tdcctl::wiper_ohms(tdcctl::wiper_code(now)) - now) < 1e-6, "a rheostat step");
+        t.expect(st && std::fabs(tdcctl::wiper_ohms(st->board.wiper(0)) - now) < 0.5, "applied to the board (read back)");
+        t.shot("16_hysteresis_slider.png");
+        return true;
+    }, 15);
 }
 
 }  // namespace
@@ -1132,12 +1274,14 @@ int main(int argc, char** argv) {
         app::AppContext* ctx_ptr = nullptr;
         if (!args.selftest.empty()) build_selftest(test, a, ctx_ptr, window);
         int snap_frames = 0;
+        bool purged_layouts = false;
         device.connect();
 
         while (!glfwWindowShouldClose(window)) {
             bool any_running = false;
             for (auto& p : a.panels) any_running |= p->running();
             const auto v = device.view();
+            ui::g_pulse_width = v.connected && v.pulse_width;   // channel labels -1 / -2 for 3 / 4
             if (v.busy || any_running || headless) glfwPollEvents();
             else glfwWaitEventsTimeout(0.25);
             log.add(device.take_log());
@@ -1148,6 +1292,20 @@ int main(int argc, char** argv) {
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplGlfw_NewFrame();
             ImGui::NewFrame();
+            if (!purged_layouts) {   // the ini is read in the first NewFrame: drop layouts of panels not in the session
+                purged_layouts = true;
+                std::vector<ImGuiID> keep;
+                for (const auto& p : a.panels) keep.push_back(ImHashStr(p->window_name().c_str()));
+                ImGuiContext& g = *ImGui::GetCurrentContext();
+                for (ImGuiWindowSettings* s = g.SettingsWindows.begin(); s; s = g.SettingsWindows.next_chunk(s))
+                    if (std::strstr(s->GetName(), "###panel") && std::find(keep.begin(), keep.end(), s->ID) == keep.end()) {
+                        s->WantDelete = true;
+                        ImGui::MarkIniSettingsDirty();
+                    }
+            }
+            for (const auto& name : a.forget) ImGui::ClearWindowSettings(name.c_str());   // closed panels: no layout left
+            if (!a.forget.empty()) ImGui::MarkIniSettingsDirty();
+            a.forget.clear();
 
             // ---- the main window: menu, sidebar, rate bar, dock space, log ----
             const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1268,9 +1426,12 @@ int main(int argc, char** argv) {
                 if (ImGui::Begin(p.window_name().c_str(), &p.open)) p.draw(ctx);
                 ImGui::End();
             }
-            for (std::size_t i = 0; i < a.panels.size();) {   // closed panels: stop and forget
+            bool closed_any = false;
+            for (std::size_t i = 0; i < a.panels.size();) {   // closed panels: stop and forget entirely
                 if (!a.panels[i]->open) {
                     if (a.panels[i]->running()) a.panels[i]->stop(ctx);
+                    a.forget.push_back(a.panels[i]->window_name());
+                    closed_any = true;
                     a.panels.erase(a.panels.begin() + static_cast<std::ptrdiff_t>(i));
                     a.own_window.erase(a.own_window.begin() + static_cast<std::ptrdiff_t>(i));
                     a.undock_frames.erase(a.undock_frames.begin() + static_cast<std::ptrdiff_t>(i));
@@ -1278,6 +1439,7 @@ int main(int argc, char** argv) {
                     ++i;
                 }
             }
+            if (closed_any && !headless) save_session(a);   // gone from the session now, not only at a clean exit
             if (!a.focus.empty()) {
                 ImGui::SetWindowFocus(a.focus.c_str());
                 a.focus.clear();

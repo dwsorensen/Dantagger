@@ -35,6 +35,8 @@ struct SavedStreamInfo {
     double lclkin_mhz{100.0};
     int record_format{1};              // how the board sent it (2: compact, release 3); the file holds 64-bit records
     std::uint64_t coarse_uncertainty_ticks{0};   // compact: events carry the last marker's coarse time
+    int channel_combine{0};            // GPX2 CHANNEL_COMBINE (2: pulse-width mode; from gpx_registers if absent)
+    std::int64_t max_pulse_width_ps{0};   // pulse-width mode: the decoder's hold (0 in older files: the default)
     std::uint64_t records{0};          // from the file size
     std::array<double, kNumChannels> trigger_v{};
     std::array<double, kNumChannels> hysteresis_ohm{};
@@ -57,6 +59,14 @@ public:
     double set_trigger(int channel, double) override { return current_trigger(channel); }
     double set_hysteresis(int channel, double) override { return current_hysteresis(channel); }
     void set_resolution(int) override {}
+    // The mode is the recording's (a saved stream cannot change it).
+    void set_pulse_width(bool on, timestamp_t) override {
+        if (on != current_pulse_width())
+            throw std::invalid_argument(std::string("a saved tag stream keeps the mode it was recorded in (pulse-width mode ") +
+                                        (current_pulse_width() ? "on)" : "off)"));
+    }
+    bool current_pulse_width() override { return info_.channel_combine == kPulseWidthCombine; }
+    timestamp_t max_pulse_width() const override { return info_.max_pulse_width_ps; }
     double current_trigger(int channel) override;
     double current_hysteresis(int channel) override;
     timestamp_t min_deadtime() const override;

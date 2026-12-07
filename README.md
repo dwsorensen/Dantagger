@@ -16,8 +16,9 @@ One package with three faces over one C++ core:
 ```
 FT601 (D3XX) ─ host/  tdcctl library: transport, protocol, session, calibration, simulated FPGA
             └─ core/  TdcBackend (both releases) → RecordDecoder → Merger → Engine → measurements
-                      Countrate · Counter · Histogram · Correlation · HistogramND · TimeTagStream
+                      Countrate · Counter · Histogram · Correlation · HistogramND · TimeTagStream · PulseWidth
                       virtual channels: Coincidence (channels 5-31, counted by any measurement)
+                      pulse-width mode: both edges of inputs 1, 2 (falling = channels -1, -2)
                       FileBackend (saved tag streams) · StreamRecorder (raw record files)
      ├─ python/Dantagger   pybind11 module + the Swabian-style API
      └─ app/               Dear ImGui (docking) + ImPlot app, links the core directly
@@ -32,11 +33,11 @@ Python the module is for (the SDE venv's 3.12):
 PY=/home/qittlab/dws/SDE/.venv/bin/python
 $PY build.py               # Python module + tdcctl
 $PY build.py --app         # + the app (build/app/dantagger, portable copy in build/app/dist/)
-$PY build.py --tests       # + C++ tests (host library 146 checks, core 4.45 M checks)
+$PY build.py --tests       # + C++ tests (host library 166 checks, core 4.49 M checks)
 $PY build.py --asan        # the C++ tests under AddressSanitizer + UBSan
 $PY build.py --bench       # + build/bench
-$PY -m pytest tests        # Python tests (27; bit-exact against the Swabian library where installed)
-build/app/dantagger --selftest /tmp/dt-selftest   # the app against the simulated FPGA (26 steps, screenshots)
+$PY -m pytest tests        # Python tests (45; bit-exact against the Swabian library where installed)
+build/app/dantagger --selftest /tmp/dt-selftest   # the app against the simulated FPGA (31 steps, screenshots)
 ```
 
 The app needs, to build: `libgl-dev libx11-dev libxrandr-dev libxinerama-dev
@@ -79,7 +80,10 @@ cycles and in Python. Each release has its own calibration state file
 
 **Channels (shared, persistent).** Trigger level, hysteresis, input delay and
 dead time per channel are shared by every measurement and saved for the next
-session (`~/.config/dantagger/channels.ini`). They can be changed while
+session (`~/.config/dantagger/channels.ini`). Hysteresis is a slider labelled
+with the TLV3901's typical hysteresis in mV (rough, interpolated from the
+datasheet); it sets the HYS rheostat (75 … 5075 Ω, log scale, snapped to the
+257 steps; more mV = less resistance) and is applied when you let go. They can be changed while
 measurements run: the board's run stops, the change is applied and streaming
 resumes (the FPGA takes no comparator commands while it streams); the
 measurements keep their data, and their capture time excludes the gap. If the
@@ -89,9 +93,21 @@ after a power cycle) the app says so and offers *Apply the saved values* or
 the Swabian `setInputDelay` convention (added to every tag of the channel,
 exactly, in software).
 
+**Pulse-width mode** (TDC-GPX2 & LVDS page, *Firmware and board setup*):
+the GPX2 times inputs 1 and 2 on both edges. Rising edges stay channels 1
+and 2; falling edges become channels **-1** and **-2** (everywhere in the
+app: pickers, channel table, rate bar, plots); inputs 3 and 4 are off (their
+GPX2 channels time the falling edges). *longest pulse* (default 1 ms) is how
+long tags are held back for a rising edge the GPX2 has not sent yet (it
+sends one only together with its falling edge); a longer pulse is reported
+in the log and its times are moved. Stop the measurements before switching.
+Then use a **Pulse width** panel (below). No firmware change is involved
+(the FPGA already accepts the configuration); see *Pulse widths* under the
+Python library for what the numbers mean.
+
 **Measurement panels.** *+ New measurement* (sidebar or the Measurements
 menu): Countrate, Counter, Histogram, Correlation, 2D Histogram
-(HistogramND), TimeTagStream. These are the C++ classes of the Python
+(HistogramND), TimeTagStream, Pulse width. These are the C++ classes of the Python
 library, so their numbers are the library's (bit-exact against Swabian).
 Every panel has:
 
@@ -136,6 +152,10 @@ Every panel has:
     tags per channel, the newest tags, and the session's recordings with
     *open in a new Countrate / Counter / Histogram / Correlation / 2D
     Histogram* buttons. With a saved file as source it inspects that file.
+  - **Pulse width**: rising and falling channel (default 1 and -1), the
+    exact mean width (full precision, ± its standard error), the spread
+    (standard deviation of every pulse), count, rate, min, max, unpaired /
+    replaced edges, and the histogram plot of the Histogram panel (fit, CSV).
 - **Windows.** Every panel and setup page is a dockable window: drag a tab to
   dock it elsewhere, split, or pull it out into its own OS window. Presets
   (sidebar, Layout menu): **Tabs**, **Grid** (measurements side by side),
@@ -143,6 +163,10 @@ Every panel has:
   in the sidebar: show, own window / dock back, rename, duplicate, close.
   Panels, their settings and the layout are restored at the next start
   (`~/.config/dantagger/session.ini`, `imgui.ini`; `--reset-layout`).
+  **Closing a measurement forgets it entirely**: it is stopped, removed from
+  the session file at once (not only at a clean exit), its window layout is
+  cleared, and the next new panel reuses its number with no state carried
+  over. Raw tag files it saved in the data folder are kept.
 
 Also from the TDC Control app: the **rate bar** (live rate per channel and
 FPGA drops, whatever is running), **Comparator** (shared channel table, 1 s
@@ -211,6 +235,52 @@ others raise `NotImplementedError`); virtual channels run from creation
 new board run or an overflow clears their memory; numbers 5-31, at most 27 at
 a time, freed with the object (`setInputDelay` etc. stay 1-4).
 
+**Pulse widths** (2026-12-03): the TDC-GPX2's pulse-width mode
+(`CHANNEL_COMBINE` = "pulse width", datasheet v1-03 pp. 24 and 36-37) times
+inputs 1 and 2 on both edges. There is no START/STOP mode on the GPX2 (the
+older TDC-GPX had one); every edge is a time tag, so a width is a difference
+of two tags.
+
+```python
+tagger.setPulseWidthMode(True)              # reconfigures the GPX2 (no recalibration)
+pw = TimeTagger.PulseWidth(tagger, 1, binwidth=10, n_bins=10000)   # input 1: rising 1, falling -1
+pw.startFor(int(1e12)); pw.waitUntilFinished()
+print(pw.getMean(), pw.getStd(), pw.getCount())   # ps; exact over every pulse
+h = TimeTagger.Histogram(tagger, -1, 1, 1, 50000)  # the Swabian way works too
+```
+
+- Channels: rising edges 1 and 2, falling edges **-1** and **-2** (Swabian's
+  falling-edge numbers); inputs 3 and 4 are off (`ValueError`).
+  `getChannelList()` is `[1, 2, -1, -2]`. Trigger level and hysteresis of -1
+  are input 1's; input delay and dead time are per edge (Swabian).
+- `PulseWidth(tagger, rising=1, falling=-rising, binwidth, n_bins)`
+  (Dantagger only): each falling tag pairs with the rising tag before it;
+  `getMean()`, `getStd()` (every pulse: rare glitches inside a pulse widen
+  it; the histogram's peak does not), `getMin()`, `getMax()`, `getCount()`,
+  `getData()` / `getIndex()` (bins), `getStats()` (with unpaired / replaced /
+  out-of-range counts). Without pulse-width mode give the falling channel
+  (e.g. 3 for one signal split into inputs 1 and 3: input 3 is wired
+  inverted on the board).
+- `setPulseWidthMode(on, max_pulse_width=1e9)`: the GPX2 sends a rising
+  edge only once its falling edge is in, so tags are held back up to
+  `max_pulse_width` ps (1 ms; at most 100 ms). Longer pulses are flagged
+  (*TAGS ARRIVED LATE* banner) and measured too short. It refuses a frame
+  whose reference index wraps within that (the 24-bit default wraps every
+  2.1 s), and refuses to switch while a measurement or coincidence uses
+  channel 3, 4, -1 or -2 (their meaning would change). `reset()` and every
+  `createTimeTagger()` turn it off.
+- What a width means: the time the comparator output is high, at its
+  trigger level and hysteresis, plus a fixed offset between the rising and
+  falling paths (two GPX2 channels, the comparator's rise/fall delays, the
+  LVDS buffer's pulse skew, up to 60 ps). Changes of the width are measured
+  directly; an absolute width needs one calibration with a known pulse.
+  Each edge has ~20 ps rms (HIGH_RESOLUTION off, on a ~44 ps step); pulses
+  not locked to the 8 MHz reference average that out, so the mean of N
+  pulses has an error of about 28 ps / sqrt(N).
+- Limits (datasheet): pulses at least 2 ns, 20 ns after a pulse before the
+  next (more with HIGH_RESOLUTION); two records per pulse, so 11.9 M
+  pulses/s per input at 250 MHz DDR, about 14 M/s over USB in all.
+
 `import TimeTagger` → Dantagger: `switch/` and `tools/install_timetagger_hook.py`
 point at *this* package. The SDE venv's switch pointed here from 2026-11-05
 (when `SDE/Dantagger` was removed) until it was uninstalled on 2026-11-06:
@@ -239,8 +309,13 @@ each thread at about half a core of this N95.
 
 ## Hardware status
 
-Nothing in this package has run on the board yet. `SDE/Dantagger` never did;
-release 2 has not been loaded. What is tested: the whole path against the
+Release 2 ran on the board with this package on 2026-10-22 (calibrated,
+23.35 M tags/s live); release 3 is in flash (status OK, 2026-10-26).
+**Pulse-width mode has not run on the board yet.** A first check: a
+function generator's pulse of known width into input 1, the app's TDC page
+*Pulse-width mode* on, a Pulse width panel (rising 1, falling -1), compare
+the mean with the generator's width at two widths (the difference cancels
+the fixed offset). What is tested: the whole path against the
 simulated FPGA of both releases (calibration, frames, decoding with ±95 ppm
 clock drift and latency jitter, drops, fallback calibrations), the app's
 self-test, and the measurements bit-exact against the Swabian library.
@@ -254,10 +329,10 @@ off if on; screenshots of the Comparator and TDC pages).
 | Path | What |
 |---|---|
 | `build.py` | the build (see above) |
-| `host/` | TDC_Firmware's host library and `tdcctl` (copied; only `fake_fpga.hpp` changed) and its tests |
+| `host/` | TDC_Firmware's host library and `tdcctl` (copied; changes in `docs/PROVENANCE.md`) and its tests |
 | `core/` | the Dantagger core: `tdc_backend` (board, both releases, frame policy, taps), `record_decoder`, `merger`, `engine`, `measurements`, `tagger`, `file_backend`, `recorder`, `sim_backend`, `python/module.cpp` |
 | `python/Dantagger/` | the Python package (`_dantagger*.so` is built into it) |
-| `app/` | the app: `main.cpp` (window, docking, sidebar, rate bar, layouts, self-test), `device` (board worker, shared channel settings, scan), `panel` (panel base, channel table), `panel_*.cpp` (the six types), `pages` (setup pages), `ui_common`, `rate_monitor`, `config` |
+| `app/` | the app: `main.cpp` (window, docking, sidebar, rate bar, layouts, self-test), `device` (board worker, shared channel settings, scan, pulse-width mode), `panel` (panel base, channel table), `panel_*.cpp` (the seven types; Pulse width is in `panel_hist1d.cpp`), `pages` (setup pages), `ui_common`, `rate_monitor`, `config` |
 | `tests/` | Python tests, `tests/cpp/test_core.cpp`, the Swabian oracle |
 | `bench/` | benchmarks |
 | `switch/`, `tools/` | the `import TimeTagger` switch and its installer; the Swabian usage scanner; `usb_bench.cpp` |

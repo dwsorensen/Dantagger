@@ -101,7 +101,7 @@ def test_tomography_measure_hist_flow():
         print("ok")
     """)
     assert "ok" in out
-    assert "FALLING EDGES NOT SUPPORTED YET, SETTING CHANNEL 1" in err
+    assert "FALLING EDGES NEED PULSE-WIDTH MODE, SETTING CHANNEL 1" in err
 
 
 def test_sweep_and_polling_flows():

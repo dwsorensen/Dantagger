@@ -3,6 +3,7 @@
 #include "engine.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -93,6 +94,16 @@ SavedStreamInfo read_saved_stream(const std::string& path) {
     s.record_format = static_cast<int>(json_number(text, "record_format").value_or(1));
     s.coarse_uncertainty_ticks = static_cast<std::uint64_t>(json_number(text, "coarse_uncertainty_ticks").value_or(0));
     s.seconds = json_number(text, "seconds").value_or(0);
+    {   // GPX2 CHANNEL_COMBINE: the key, else register 1 of gpx_registers (hex, register 0 first)
+        std::string regs;
+        for (char ch : json_string(text, "gpx_registers"))
+            if (std::isxdigit(static_cast<unsigned char>(ch))) regs += ch;
+        int combine = 0;
+        if (regs.size() >= 4) combine = (std::stoi(regs.substr(2, 2), nullptr, 16) >> 4) & 3;
+        s.channel_combine = static_cast<int>(json_number(text, "channel_combine").value_or(combine));
+    }
+    s.max_pulse_width_ps = static_cast<std::int64_t>(json_number(text, "max_pulse_width_ps").value_or(0));
+    if (s.channel_combine == kPulseWidthCombine && s.max_pulse_width_ps <= 0) s.max_pulse_width_ps = kDefaultMaxPulseWidthPs;
     s.have_comparator = json_array4(text, "trigger_v", s.trigger_v) && json_array4(text, "hysteresis_ohm", s.hysteresis_ohm);
     s.start = json_string(text, "start");
     s.note = json_string(text, "note");
@@ -115,6 +126,7 @@ FileBackend::FileBackend(const std::string& path) : info_(read_saved_stream(path
     dc.latency_spread_ps =
         static_cast<timestamp_t>(((fifo + 1) * (info_.ref_bits + info_.stop_bits) * bit_ns * 1e-3 + 0.5) * 1e6);
     dc.coarse_uncertainty_ps = static_cast<timestamp_t>(info_.coarse_uncertainty_ticks) * dc.coarse_ps;
+    if (info_.channel_combine == kPulseWidthCombine) dc.hold_ps = info_.max_pulse_width_ps;
     decoder_.set_config(dc);
 }
 

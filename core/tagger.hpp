@@ -53,6 +53,14 @@ public:
     timestamp_t delay(int channel) const;
     void set_resolution(int factor);
     int resolution() const { return resolution_; }
+    // Pulse-width mode (common.hpp): inputs 1 and 2 on both edges, their
+    // falling edges on core channels 3 and 4 (Swabian -1 and -2), inputs 3
+    // and 4 off.  Reconfigures the GPX2 (no recalibration).  Throws
+    // std::invalid_argument if the backend has no such mode or the frame
+    // cannot hold pulses up to `max_width_ps`.
+    void set_pulse_width(bool on, timestamp_t max_width_ps = kDefaultMaxPulseWidthPs);
+    bool pulse_width() const { return pulse_width_; }
+    timestamp_t max_pulse_width() const { return max_pulse_width_; }
     void reset();   // every setting back to its default
     SettingsPolicy policy() const { return policy_; }
 
@@ -85,6 +93,8 @@ private:
     std::array<timestamp_t, kNumChannels> deadtime_{};
     std::array<timestamp_t, kNumChannels> delay_{};
     int resolution_{1};
+    bool pulse_width_{false};
+    timestamp_t max_pulse_width_{kDefaultMaxPulseWidthPs};
 
     std::mutex dev_mu_;
     std::condition_variable dev_cv_;

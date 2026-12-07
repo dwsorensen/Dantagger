@@ -110,6 +110,8 @@ public:
         std::string capture;            // frames, DDR/SDR, LCLKIN, readout limit
         std::string records;            // compact or 64-bit records for runs (release 3)
         bool policy_frame{false};       // the GPX2 has the frame policy's configuration
+        bool pulse_width{false};        // GPX2 pulse-width mode (channels 3, 4 = falling edges of inputs 1, 2)
+        std::int64_t max_pulse_width_ps{dt::kDefaultMaxPulseWidthPs};
         std::string policy_text;        // what the policy configuration is
         bool streaming{false};
         std::string error;              // device failure (the engine stopped every measurement)
@@ -146,6 +148,8 @@ public:
     bool command(const std::string& label, std::function<tdcctl::Response(tdcctl::Session&)> job,
                  bool while_measuring = false);
     bool setup(bool force_calibrate);
+    // Pulse-width mode (dt::Tagger::set_pulse_width); running measurements pause and resume.
+    bool set_pulse_width(bool on, std::int64_t max_width_ps);
     bool calibrate(const tdcctl::GpxConfig& config, const tdcctl::CalibrationOptions& options);
     bool link_test(std::uint32_t window_cycles);
     bool threshold_scan(const ScanRequest& request);
