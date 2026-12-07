@@ -37,6 +37,12 @@ inline ImVec4 c_fit() { return ImVec4(1.00f, 0.55f, 0.35f, 1.00f); }
 inline ImVec4 c_panel() { return ImVec4(0.098f, 0.114f, 0.141f, 1.0f); }
 // One colour per channel (1..4), the same in every plot.
 ImVec4 channel_colour(int channel);
+// Pulse-width mode of the connected board (set by the main loop every frame):
+// core channels 3 and 4 are then the falling edges of inputs 1 and 2, named
+// -1 and -2 as in the Swabian library and the Python package.
+extern bool g_pulse_width;
+// "1" .. "4", or "-1" / "-2" for channels 3 / 4 in pulse-width mode.
+const char* channel_label(int channel);
 
 // A rounded card with a heading; returns false when clipped (call card_end anyway).
 bool card_begin(const char* id, const char* title, float height = 0.0f, float width = 0.0f);
@@ -66,6 +72,13 @@ std::string fmt_time_err(double value_ps, double err_ps);
 // between the datasheet's typical points at 5 V (0 Ω 47.5 mV, 0.8 kΩ
 // 16.5 mV, >= 4 kΩ 1 mV).  Rough: lower resistance = more hysteresis.
 double hysteresis_mv(double ohms);
+// A channel's hysteresis as a slider labelled in mV (hysteresis_mv): left =
+// least (5075 Ω), right = most (75 Ω).  It moves along the resistance on a
+// log scale (most of its travel where the mV change) and snaps to the
+// rheostat's 257 steps, every one reachable.  `*ohms` changes only when the
+// slider is released after a move (each change is an I²C write and pauses
+// running measurements); the function returns true then.
+bool hysteresis_slider(const char* id, double* ohms, float width = 0.0f);
 extern const char* kHysteresisHelp;
 
 // Y-axis limits with a margin around the plotted data [lo, hi]: 5 % of the

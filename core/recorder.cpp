@@ -209,6 +209,10 @@ void StreamRecorder::write_sidecar() {
         record_format = std::max(record_format, r.record_format);
         coarse_uncertainty = std::max<unsigned long long>(coarse_uncertainty, r.coarse_uncertainty_ticks);
     }
+    // Pulse-width mode: the longest hold of any run (the decoder's margin).
+    long long max_pulse_width = 0;
+    for (const auto& r : runs_)
+        if (r.channel_combine == kPulseWidthCombine) max_pulse_width = std::max<long long>(max_pulse_width, r.max_pulse_width_ps);
     char num[64];
     auto f = [&](double v) {
         std::snprintf(num, sizeof num, "%.10g", v);
@@ -220,7 +224,8 @@ void StreamRecorder::write_sidecar() {
          << ",\n  \"stop_bits\": " << first.stop_bits << ",\n  \"coarse_tick_ns\": " << f(first.coarse_tick_ns)
          << ",\n  \"lclkin_mhz\": " << f(first.lclkin_mhz) << ",\n  \"ddr\": " << (first.ddr ? "true" : "false")
          << ",\n  \"high_resolution\": " << first.high_resolution << ",\n  \"record_format\": " << record_format
-         << ",\n  \"coarse_uncertainty_ticks\": " << coarse_uncertainty << ",\n  \"bit_phase\": " << first.bit_phase
+         << ",\n  \"coarse_uncertainty_ticks\": " << coarse_uncertainty << ",\n  \"channel_combine\": " << first.channel_combine
+         << ",\n  \"max_pulse_width_ps\": " << max_pulse_width << ",\n  \"bit_phase\": " << first.bit_phase
          << ",\n  \"gpx_registers\": \"" << hex(first.gpx_registers) << "\",\n  \"lvds_phase\": " << first.lvds_phase
          << ",\n  \"trigger_v\": " << array4(first.trigger_v, "%.5f") << ",\n  \"hysteresis_ohm\": "
          << array4(first.hysteresis_ohm, "%.1f") << ",\n  \"channel_mask\": " << opt_.channel_mask
@@ -230,6 +235,7 @@ void StreamRecorder::write_sidecar() {
          << ",\n  \"limit_reached\": " << (p_.limit_reached ? "true" : "false") << ",\n  \"runs\": [";
     for (std::size_t i = 0; i < runs_.size(); ++i)
         side << (i ? "," : "") << "\n    {\"run_id\": " << runs_[i].run_id << ", \"record_format\": " << runs_[i].record_format
+             << ", \"channel_combine\": " << runs_[i].channel_combine
              << ", \"trigger_v\": " << array4(runs_[i].trigger_v, "%.5f")
              << ", \"hysteresis_ohm\": " << array4(runs_[i].hysteresis_ohm, "%.1f") << "}";
     side << "\n  ],\n  \"pass\": " << (p_.error.empty() && p_.lost == 0 ? "true" : "false") << ",\n  \"failure\": \""

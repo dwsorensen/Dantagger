@@ -181,5 +181,5 @@ def test_negative_channel_maps_to_positive(capsys):
     s.startFor(1000)
     s.waitUntilFinished()
     assert cr.getCountsTotal()[0] == 3
-    assert "FALLING EDGES NOT SUPPORTED YET, SETTING CHANNEL 2" in capsys.readouterr().err
+    assert "FALLING EDGES NEED PULSE-WIDTH MODE, SETTING CHANNEL 2" in capsys.readouterr().err
     TT.freeTimeTagger(tagger)

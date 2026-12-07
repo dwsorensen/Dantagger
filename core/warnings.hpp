@@ -15,7 +15,7 @@ namespace dt {
 
 class WarningLog {
 public:
-    // kind: a short key ("overflow", "saturation", "stream_full", "device"...).
+    // kind: a short key ("overflow", "saturation", "stream_full", "device", "late"...).
     void push(const std::string& kind, const std::string& text) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (queue_.size() < 10000) queue_.push_back({kind, text});
@@ -52,11 +52,12 @@ private:
         if (kind == "saturation") return 1;
         if (kind == "stream_full") return 2;
         if (kind == "device") return 3;
-        return 4;
+        if (kind == "late") return 4;
+        return 5;
     }
     mutable std::mutex mutex_;
     std::deque<std::pair<std::string, std::string>> queue_;
-    std::uint64_t counts_[5]{};
+    std::uint64_t counts_[6]{};
     std::uint64_t dropped_{0};
     std::uint64_t overflow_intervals_{0};
 };

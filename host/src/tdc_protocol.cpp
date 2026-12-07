@@ -142,7 +142,11 @@ std::string describe_gpx_config(const std::array<std::uint8_t, kGpxRegisters>& r
                   r[0] & 0xFU, r[1] & 0xFU, (r[0] & 0x20U) ? "on" : "off", gpx_ref_index_bits(r[2]),
                   gpx_stop_bits(r[2]), gpx_divisions(r), (r[2] & 0x20U) ? "DDR" : "SDR",
                   (r[6] & 0x10U) ? "on" : "off");
-    return text;
+    std::string out = text;
+    const unsigned combine = (r[1] >> 4U) & 3U;   // Dantagger: shown only when set, so other text is unchanged
+    if (combine == 2U) out += ", pulse width (channels 3, 4 = falling edges of STOP1, STOP2)";
+    else if (combine == 1U) out += ", pulse distance (CHANNEL_COMBINE 1)";
+    return out;
 }
 
 double max_result_latency_us(const LinkTiming& timing, int divider_code, bool ddr, int frame_bits, int high_resolution) {

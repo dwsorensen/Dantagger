@@ -27,6 +27,7 @@ const KindInfo kKindInfo[kKinds] = {
     {"Correlation", "correlation", "time differences between two channels, both signs (Swabian Correlation)"},
     {"2D Histogram", "histogram2d", "one START, first click per axis on two STOP channels (Swabian HistogramND)"},
     {"TimeTagStream", "stream", "stream the tags to disk for a time (Swabian TimeTagStream)"},
+    {"Pulse width", "pulsewidth", "widths of pulses: mean, spread and histogram (pulse-width mode: channels 1 and -1)"},
 };
 
 std::unique_ptr<pfd::open_file>& open_dialog(int id) {
@@ -50,8 +51,8 @@ bool kind_from_key(const std::string& key, Kind& out) {
     return false;
 }
 
-Panel::Panel(Kind kind, int id) : kind_(kind), id_(id) {
-    std::snprintf(title, sizeof title, "%s %d", kind_title(kind), id);
+Panel::Panel(Kind kind, int id, int number) : kind_(kind), id_(id), number_(number) {
+    std::snprintf(title, sizeof title, "%s %d", kind_title(kind), number);
 }
 
 Panel::~Panel() {
@@ -516,7 +517,7 @@ void Panel::load(const KeyValues& kv, const std::string& p) {
 // Shared widgets
 // ---------------------------------------------------------------------------
 bool channel_combo(const char* id, int* channel, float width) {
-    static const char* names[] = {"1", "2", "3", "4"};
+    const char* names[] = {ui::channel_label(1), ui::channel_label(2), ui::channel_label(3), ui::channel_label(4)};
     int i = std::clamp(*channel, 1, 4) - 1;
     ImGui::SetNextItemWidth(width);
     const bool changed = ImGui::Combo(id, &i, names, 4);
@@ -530,8 +531,8 @@ bool channel_checks(const char* id, unsigned* mask, int min_on) {
     for (int c = 0; c < 4; ++c) {
         if (c) ImGui::SameLine();
         bool on = ((*mask >> c) & 1U) != 0;
-        char label[8];
-        std::snprintf(label, sizeof label, "%d", c + 1);
+        char label[16];
+        std::snprintf(label, sizeof label, "%s##%d", ui::channel_label(c + 1), c + 1);
         ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::channel_colour(c + 1));
         if (ImGui::Checkbox(label, &on)) {
             const unsigned next = on ? (*mask | (1U << c)) : (*mask & ~(1U << c));
@@ -565,36 +566,47 @@ void channel_table(AppContext& ctx, unsigned highlight, bool comparator_only) {
             ImGui::PushID(c);
             const bool used = ((highlight >> (c - 1)) & 1U) != 0;
             if (c > 1) ImGui::Separator();
-            ImGui::TextColored(used ? ui::channel_colour(c) : ui::c_dim(), "Channel %d%s", c, used ? "" : "  (not used here)");
-            ui::row_label("Trigger", lw);
-            double trig = ch.trigger_v[i];
-            if (ui::input_commit("##trig", &trig, 0, 0, "%.4f", w)) ctx.dev.set_trigger(c, trig);
-            ImGui::SameLine();
-            ImGui::PushFont(ui::fonts.small);
-            ImGui::AlignTextToFramePadding();
-            if (r) {
-                const double now = tdcctl::threshold_volts(r->board.dac_codes[i]);
-                const bool differs = std::fabs(now - ch.trigger_v[i]) > 0.0005;
-                ImGui::TextColored(differs ? ui::c_warn() : ui::c_dim(), "V · %sboard %+.4f V", differs ? "! " : "", now);
-            } else {
-                ui::dim_text("V");
+            ImGui::TextColored(used ? ui::channel_colour(c) : ui::c_dim(), "Channel %s%s", ui::channel_label(c),
+                               used ? "" : "  (not used here)");
+            const bool falling = ui::g_pulse_width && c > 2;   // -1 / -2: the comparator is input 1 / 2's
+            if (falling) {
+                ImGui::PushFont(ui::fonts.small);
+                ui::dim_text("falling edges of input %d: trigger and hysteresis are input %d's (above)", c - 2, c - 2);
+                ImGui::PopFont();
             }
-            ImGui::PopFont();
-            ui::row_label("Hysteresis", lw);
-            double hys = ch.hysteresis_ohm[i];
-            if (ui::input_commit("##hys", &hys, 0, 0, "%.0f", w)) ctx.dev.set_hysteresis(c, hys);
-            ImGui::SameLine();
-            ImGui::PushFont(ui::fonts.small);
-            ImGui::AlignTextToFramePadding();
-            if (r) {
-                const double now = tdcctl::wiper_ohms(r->board.wiper(c - 1));
-                const bool differs = std::fabs(now - ch.hysteresis_ohm[i]) > 25.0;
-                ImGui::TextColored(differs ? ui::c_warn() : ui::c_dim(), "Ω · %sboard %.0f Ω ≈%.0f mV", differs ? "! " : "", now,
-                                   ui::hysteresis_mv(now));
-            } else {
-                ui::dim_text("Ω ≈%.0f mV", ui::hysteresis_mv(ch.hysteresis_ohm[i]));
+            if (!falling) {
+                ui::row_label("Trigger", lw);
+                double trig = ch.trigger_v[i];
+                if (ui::input_commit("##trig", &trig, 0, 0, "%.4f", w)) ctx.dev.set_trigger(c, trig);
+                ImGui::SameLine();
+                ImGui::PushFont(ui::fonts.small);
+                ImGui::AlignTextToFramePadding();
+                if (r) {
+                    const double now = tdcctl::threshold_volts(r->board.dac_codes[i]);
+                    const bool differs = std::fabs(now - ch.trigger_v[i]) > 0.0005;
+                    ImGui::TextColored(differs ? ui::c_warn() : ui::c_dim(), "V · %sboard %+.4f V", differs ? "! " : "", now);
+                } else {
+                    ui::dim_text("V");
+                }
+                ImGui::PopFont();
+                ui::row_label("Hysteresis", lw);
+                double hys = ch.hysteresis_ohm[i];
+                if (ui::hysteresis_slider("##hys", &hys, w)) ctx.dev.set_hysteresis(c, hys);
+                ui::probe("hysteresis_" + std::to_string(c));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", ui::kHysteresisHelp);
+                ImGui::SameLine();
+                ImGui::PushFont(ui::fonts.small);
+                ImGui::AlignTextToFramePadding();
+                if (r) {
+                    const double now = tdcctl::wiper_ohms(r->board.wiper(c - 1));
+                    const bool differs = std::fabs(now - ch.hysteresis_ohm[i]) > 25.0;
+                    ImGui::TextColored(differs ? ui::c_warn() : ui::c_dim(), "%sboard %.1f mV · %.0f Ω", differs ? "! " : "",
+                                       ui::hysteresis_mv(now), now);
+                } else {
+                    ui::dim_text("%.0f Ω", ch.hysteresis_ohm[i]);
+                }
+                ImGui::PopFont();
             }
-            ImGui::PopFont();
             if (!comparator_only) {
                 ui::row_label("Input delay", lw);
                 double delay = static_cast<double>(ch.delay_ps[i]);
@@ -615,7 +627,7 @@ void channel_table(AppContext& ctx, unsigned highlight, bool comparator_only) {
     if (!compact && ImGui::BeginTable("##chtable", cols, tf)) {
         ImGui::TableSetupColumn("Ch", ImGuiTableColumnFlags_WidthFixed, 26);
         ImGui::TableSetupColumn("Trigger (V)", 0, 1.0f);
-        ImGui::TableSetupColumn("Hysteresis (Ω) (?)", 0, 1.0f);
+        ImGui::TableSetupColumn("Hysteresis (mV) (?)", 0, 1.0f);
         if (!comparator_only) {
             ImGui::TableSetupColumn("Input delay", 0, 1.25f);
             ImGui::TableSetupColumn("Dead time", 0, 1.25f);
@@ -646,36 +658,47 @@ void channel_table(AppContext& ctx, unsigned highlight, bool comparator_only) {
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
             const bool used = ((highlight >> (c - 1)) & 1U) != 0;
-            ImGui::TextColored(used ? ui::channel_colour(c) : ui::c_dim(), "%d", c);
-            // trigger
-            ImGui::TableNextColumn();
-            double trig = ch.trigger_v[i];
-            // Enter, a -/+ step or leaving the field after typing applies it.
-            if (ui::input_commit("##trig", &trig, 0.001, 0.01, "%.4f")) ctx.dev.set_trigger(c, trig);
-            ui::probe("trigger_" + std::to_string(c));
-            ImGui::PushFont(ui::fonts.small);
-            if (r) {
-                const double now = tdcctl::threshold_volts(r->board.dac_codes[i]);
-                const bool differs = std::fabs(now - ch.trigger_v[i]) > 0.0005;
-                ImGui::TextColored(differs ? ui::c_warn() : ui::c_dim(), "%sboard %+.4f V", differs ? "! " : "", now);
+            ImGui::TextColored(used ? ui::channel_colour(c) : ui::c_dim(), "%s", ui::channel_label(c));
+            const bool falling = ui::g_pulse_width && c > 2;   // -1 / -2: the comparator is input 1 / 2's
+            if (falling) {
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ui::dim_text("input %d's", c - 2);
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ui::dim_text("input %d's", c - 2);
             } else {
-                ui::dim_text("saved");
+                // trigger
+                ImGui::TableNextColumn();
+                double trig = ch.trigger_v[i];
+                // Enter, a -/+ step or leaving the field after typing applies it.
+                if (ui::input_commit("##trig", &trig, 0.001, 0.01, "%.4f")) ctx.dev.set_trigger(c, trig);
+                ui::probe("trigger_" + std::to_string(c));
+                ImGui::PushFont(ui::fonts.small);
+                if (r) {
+                    const double now = tdcctl::threshold_volts(r->board.dac_codes[i]);
+                    const bool differs = std::fabs(now - ch.trigger_v[i]) > 0.0005;
+                    ImGui::TextColored(differs ? ui::c_warn() : ui::c_dim(), "%sboard %+.4f V", differs ? "! " : "", now);
+                } else {
+                    ui::dim_text("saved");
+                }
+                ImGui::PopFont();
+                // hysteresis
+                ImGui::TableNextColumn();
+                double hys = ch.hysteresis_ohm[i];
+                if (ui::hysteresis_slider("##hys", &hys, -FLT_MIN)) ctx.dev.set_hysteresis(c, hys);
+                ui::probe("hysteresis_" + std::to_string(c));
+                ImGui::PushFont(ui::fonts.small);
+                if (r) {
+                    const double now = tdcctl::wiper_ohms(r->board.wiper(c - 1));
+                    const bool differs = std::fabs(now - ch.hysteresis_ohm[i]) > 25.0;
+                    ImGui::TextColored(differs ? ui::c_warn() : ui::c_dim(), "%sboard %.1f mV · %.0f Ω", differs ? "! " : "",
+                                       ui::hysteresis_mv(now), now);
+                } else {
+                    ui::dim_text("saved · %.0f Ω", ch.hysteresis_ohm[i]);
+                }
+                ImGui::PopFont();
             }
-            ImGui::PopFont();
-            // hysteresis
-            ImGui::TableNextColumn();
-            double hys = ch.hysteresis_ohm[i];
-            if (ui::input_commit("##hys", &hys, 25, 250, "%.0f")) ctx.dev.set_hysteresis(c, hys);
-            ImGui::PushFont(ui::fonts.small);
-            if (r) {
-                const double now = tdcctl::wiper_ohms(r->board.wiper(c - 1));
-                const bool differs = std::fabs(now - ch.hysteresis_ohm[i]) > 25.0;
-                ImGui::TextColored(differs ? ui::c_warn() : ui::c_dim(), "%sboard %.0f Ω ≈%.0f mV", differs ? "! " : "", now,
-                                   ui::hysteresis_mv(now));
-            } else {
-                ui::dim_text("≈%.0f mV", ui::hysteresis_mv(ch.hysteresis_ohm[i]));
-            }
-            ImGui::PopFont();
             if (!comparator_only) {
                 ImGui::TableNextColumn();
                 double delay = static_cast<double>(ch.delay_ps[i]);
@@ -694,7 +717,11 @@ void channel_table(AppContext& ctx, unsigned highlight, bool comparator_only) {
     }
     ImGui::PushFont(ui::fonts.small);
     ImGui::PushTextWrapPos(0);
-    ui::dim_text("Applied on Enter (or the -/+ steps, or leaving the field) and saved for the next session. While measurements run, each "
+    if (ui::g_pulse_width)
+        ui::dim_text("Pulse-width mode: channels -1 and -2 are the falling edges of inputs 1 and 2 (their own delay and dead "
+                     "time; the comparator is the input's); inputs 3 and 4 are off.");
+    ui::dim_text("Triggers are applied on Enter (or the -/+ steps, or leaving the field), hysteresis when you let go of "
+                 "the slider; both are saved for the next session. While measurements run, each "
                  "change briefly stops the board's run, is applied and streaming resumes (the FPGA takes no comparator "
                  "commands while it streams); the measurements keep their data. Safe trigger range %+.3f … %+.3f V.",
                  dt::kTriggerMinVolts, dt::kTriggerMaxVolts);

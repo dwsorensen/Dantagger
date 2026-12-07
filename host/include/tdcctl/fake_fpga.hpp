@@ -148,6 +148,32 @@ private:
         std::uint64_t t_ps;
         int c;
     };
+    // Pulse-width mode: each rising edge (channel 0/1) completes with the
+    // first falling edge (channel 2/3) after it that no earlier rising edge
+    // took; without one yet it stays in flight.
+    static void hold_rising_edges(std::vector<Ev>& events) {
+        for (int pair = 0; pair < 2; ++pair) {
+            std::vector<std::size_t> rises, falls;
+            for (std::size_t i = 0; i < events.size(); ++i) {
+                if (events[i].c == pair) rises.push_back(i);
+                if (events[i].c == pair + 2) falls.push_back(i);
+            }
+            auto by_time = [&](std::size_t a, std::size_t b) { return events[a].t_ps < events[b].t_ps; };
+            std::sort(rises.begin(), rises.end(), by_time);
+            std::sort(falls.begin(), falls.end(), by_time);
+            std::size_t f = 0;
+            for (const std::size_t r : rises) {
+                while (f < falls.size() && events[falls[f]].t_ps <= events[r].t_ps) ++f;
+                if (f < falls.size()) {
+                    const std::uint64_t own = events[r].done == UINT64_MAX ? 0 : events[r].done;
+                    events[r].done = std::max(own, events[falls[f]].done);
+                    ++f;
+                } else {
+                    events[r].done = UINT64_MAX;   // waits for its falling edge
+                }
+            }
+        }
+    }
     std::vector<Ev> carry_;
     std::uint64_t drop_counter_{0};
     std::uint64_t dropped_pending_{0};
@@ -187,6 +213,11 @@ private:
     // and stop result use the configured widths and REFCLK divisions.
     // `drop_every` > 0 drops every Nth event at the FPGA FIFO and reports the
     // drops in OVERFLOW markers.
+    // Pulse-width mode (CHANNEL_COMBINE 2; Dantagger addition): the source
+    // gives rising edges of inputs 1, 2 as channels 0, 1 and falling edges as
+    // 2, 3; the GPX2 reads a rising edge out only together with the falling
+    // edge that follows it (datasheet v1-03 p. 36), so a rising edge waits
+    // (carried over steps) until that falling edge has completed.
     void advance(double us) {
         const double end_us = run_us_ + us;
         const std::uint64_t base = coarse_ - static_cast<std::uint64_t>(run_us_ * ticks_per_us() + 0.5);
@@ -218,6 +249,7 @@ private:
             }
             events.insert(events.end(), carry_.begin(), carry_.end());   // still in flight from the last step
             carry_.clear();
+            if (((gpx_written[1] >> 4U) & 3U) == 2U) hold_rising_edges(events);
             // Per channel the GPX2 keeps order; completion order across channels.
             std::stable_sort(events.begin(), events.end(), [](const Ev& a, const Ev& b) {
                 return a.c != b.c ? a.c < b.c : a.t_ps < b.t_ps;

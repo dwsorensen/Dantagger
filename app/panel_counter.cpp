@@ -15,7 +15,7 @@ namespace {
 
 class CounterPanel final : public Panel {
 public:
-    explicit CounterPanel(int id) : Panel(Kind::counter, id) {}
+    CounterPanel(int id, int number) : Panel(Kind::counter, id, number) {}
 
 protected:
     struct Settings {
@@ -91,7 +91,7 @@ protected:
                 const double var = filled > 1 ? std::max(0.0, (sum2 - static_cast<double>(filled) * mean * mean) / static_cast<double>(filled - 1)) : 0;
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                ImGui::TextColored(ui::channel_colour(c), "%d", c);
+                ImGui::TextColored(ui::channel_colour(c), "%s", c <= dt::kNumChannels ? ui::channel_label(c) : std::to_string(c).c_str());
                 ImGui::PushFont(ui::fonts.mono);
                 auto cell = [&](double v) {
                     ImGui::TableNextColumn();
@@ -163,7 +163,7 @@ protected:
                     ys_[static_cast<std::size_t>(j)] = log_y_ ? std::max(v, 0.5 * scale()) : v;
                 }
                 char name[16];
-                std::snprintf(name, sizeof name, "ch %d", chans_[s]);
+                std::snprintf(name, sizeof name, "ch %s", chans_[s] <= dt::kNumChannels ? ui::channel_label(chans_[s]) : std::to_string(chans_[s]).c_str());
                 ImPlot::SetNextLineStyle(ui::channel_colour(chans_[s]), 1.6f);
                 if (filled > 0) ImPlot::PlotStairs(name, xs_.data(), ys_.data(), static_cast<int>(filled));
             }
@@ -178,7 +178,9 @@ protected:
                     tip += line;
                     for (std::size_t s = 0; s < chans_.size(); ++s) {
                         const double v = data_[s * static_cast<std::size_t>(n_) + first + static_cast<std::size_t>(j)];
-                        std::snprintf(line, sizeof line, "\nch %d  %.0f counts  (%s)", chans_[s], v, ui::fmt_rate(v / bw_s).c_str());
+                        std::snprintf(line, sizeof line, "\nch %s  %.0f counts  (%s)",
+                                      chans_[s] <= dt::kNumChannels ? ui::channel_label(chans_[s]) : std::to_string(chans_[s]).c_str(), v,
+                                      ui::fmt_rate(v / bw_s).c_str());
                         tip += line;
                     }
                     ImGui::SetTooltip("%s", tip.c_str());
@@ -250,6 +252,6 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Panel> make_counter_panel(int id) { return std::make_unique<CounterPanel>(id); }
+std::unique_ptr<Panel> make_counter_panel(int id, int number) { return std::make_unique<CounterPanel>(id, number); }
 
 }  // namespace app

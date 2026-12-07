@@ -18,6 +18,15 @@
 //   completed bins are stored (circular buffer of n); rolling getData puts
 //   the most recent last.
 // * TimeTagStream: an in-memory copy of the tags (never written to disk).
+// * PulseWidth(rising, falling, bw, n) (Dantagger only, not a Swabian class):
+//   start-stop pairing of two channels, made for pulse-width mode (rising 1,
+//   falling -1 = core channel 3): each falling tag pairs with the rising tag
+//   waiting before it; a rising tag replaces one still waiting (counted), a
+//   falling tag with none waiting is counted as unpaired.  Width = t(fall) -
+//   t(rise) >= 0 into bins [k*bw, (k+1)*bw) (wider ones counted out of
+//   range) and, every pair, into exact statistics (count, mean, sample
+//   standard deviation, min, max).  A gap (new run, overflow) forgets the
+//   waiting rising tag.
 // Equal timestamps on different channels are ordered by channel number.
 // Every class also counts virtual channels (Coincidence, channels 5..31).
 
@@ -29,6 +38,9 @@
 #include <vector>
 
 namespace dt {
+
+// Exact sums of the PulseWidth statistics (GCC/Clang extension).
+__extension__ typedef __int128 int128_t;
 
 // Division by a positive constant for 0 <= x < 2^52 (double reciprocal with
 // a one-step correction): a few cycles instead of a 64-bit idiv.
@@ -210,6 +222,40 @@ private:
     std::uint32_t got_{0};
     std::int64_t flat_{0};
     std::vector<std::int64_t> hist_;
+};
+
+class PulseWidth final : public Measurement {
+public:
+    PulseWidth(int rising_channel, int falling_channel, timestamp_t binwidth, int n_bins);
+    void process(const timestamp_t* t, const std::int8_t* ch, std::size_t n, timestamp_t begin, timestamp_t end) override;
+    void clear_data() override;
+    void on_gap() override { waiting_ = kUnset; }
+    const char* name() const override { return "PulseWidth"; }
+    std::vector<std::int32_t> data() const;
+    std::vector<timestamp_t> index() const;
+    std::uint64_t count() const { return count_; }          // pairs (widths), in range or not
+    double mean_ps() const;                                    // NaN before the first pair
+    double std_ps() const;                                     // sample standard deviation; NaN below two pairs
+    timestamp_t min_ps() const { return count_ ? min_ : 0; }
+    timestamp_t max_ps() const { return count_ ? max_ : 0; }
+    std::uint64_t rising_seen() const { return rising_seen_; }
+    std::uint64_t falling_seen() const { return falling_seen_; }
+    std::uint64_t unpaired() const { return unpaired_; }       // falling tags with no rising tag waiting
+    std::uint64_t replaced() const { return replaced_; }       // rising tags replaced before a falling tag came
+    std::uint64_t out_of_range() const { return out_of_range_; }
+    int rising_channel() const { return rising_; }
+    int falling_channel() const { return falling_; }
+    timestamp_t binwidth() const { return binwidth_; }
+
+private:
+    int rising_, falling_;
+    timestamp_t binwidth_, range_;
+    FastDiv div_;
+    std::vector<std::int64_t> hist_;
+    timestamp_t waiting_{kUnset};
+    std::uint64_t count_{0}, rising_seen_{0}, falling_seen_{0}, unpaired_{0}, replaced_{0}, out_of_range_{0};
+    int128_t sum_{0}, sum2_{0};                                // exact: mean and variance without rounding
+    timestamp_t min_{0}, max_{0};
 };
 
 struct StreamBuffer {

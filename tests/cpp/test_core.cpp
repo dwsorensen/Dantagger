@@ -9,6 +9,7 @@
 #include "recorder.hpp"
 #include "merger.hpp"
 #include "record_decoder.hpp"
+#include "sim_backend.hpp"
 #include "tagger.hpp"
 #include "tdc_backend.hpp"
 #include "virtual_channels.hpp"
@@ -17,6 +18,7 @@
 #include "tdcctl/tdc_session.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
@@ -241,6 +243,7 @@ static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t ji
     }
     auto& backend = static_cast<TdcBackend&>(tagger.backend());
     tagger.close();   // the source stops with the run
+    CHECK(tagger.log().count("late") == 0);   // no tag ever arrives behind the watermark outside pulse-width mode
     // The run used the records it should have (its final response, field 112 on release 3).
     CHECK(backend.last_status().stream.record_format == (want_compact ? 2 : 1));
     std::sort(truth.events.begin(), truth.events.end());
@@ -703,6 +706,342 @@ static void test_virtual_channels() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Pulse-width mode.
+// PulseWidth on hand-made tags: pairing, statistics, bins, gaps.
+static void test_pulse_width_measurement() {
+    WarningLog log;
+    Engine engine(log);
+    auto pw = std::make_shared<PulseWidth>(1, 3, 10, 100);   // 10 ps bins up to 1 ns
+    engine.add(pw, false);
+    engine.start({pw.get()}, -1, true);
+    {
+        RawChunk ch;
+        ch.run_begin = true;
+        ch.run_base = 0;
+        ch.watermark = 40'000;
+        ch.run_end = true;
+        // fall 50 (unpaired); 100-400 (300); 1000 replaced by 1100, 1100-1150 (50); 5000-7000 (2000, beyond
+        // the bins); 8000-10500 (2500); 20000-20000 (0: the rising edge sorts first); 30000 waits at the run end.
+        ch.events[0] = {100, 1000, 1100, 5000, 8000, 20000, 30000};
+        ch.events[2] = {50, 400, 1150, 7000, 10500, 20000};
+        engine.push(std::move(ch));
+    }
+    {
+        RawChunk ch;   // a new run: the waiting rising edge is forgotten, so its fall is unpaired
+        ch.run_begin = true;
+        ch.run_base = 100'000;
+        ch.watermark = 200'000;
+        ch.run_end = true;
+        ch.events[2] = {100'500};
+        ch.events[0] = {101'000};
+        ch.events[1] = {101'500};   // another channel: ignored
+        engine.push(std::move(ch));
+    }
+    {
+        RawChunk ch;   // an overflow between a rising and a falling edge breaks the pair too
+        ch.run_begin = true;
+        ch.run_base = 300'000;
+        ch.watermark = 400'000;
+        ch.run_end = true;
+        ch.events[0] = {300'100, 300'600};
+        ch.events[2] = {300'300, 300'800};   // 300'100-300'300 (200); the overflow at 300'700 drops 300'600
+        ch.specials.push_back({300'700, TagType::OverflowBegin, kChannelUnused, 0});
+        ch.specials.push_back({300'750, TagType::OverflowEnd, kChannelUnused, 0});
+        engine.push(std::move(ch));
+    }
+    engine.wait_drained();
+    auto g = pw->guard();
+    const std::vector<double> widths{300, 50, 2000, 2500, 0, 200};
+    double mean = 0, var = 0;
+    for (double w : widths) mean += w / static_cast<double>(widths.size());
+    for (double w : widths) var += (w - mean) * (w - mean) / static_cast<double>(widths.size() - 1);
+    CHECK(pw->count() == widths.size());
+    CHECK(std::fabs(pw->mean_ps() - mean) < 1e-9);
+    CHECK(std::fabs(pw->std_ps() - std::sqrt(var)) < 1e-9);
+    CHECK(pw->min_ps() == 0 && pw->max_ps() == 2500);
+    CHECK(pw->rising_seen() == 10 && pw->falling_seen() == 9);
+    CHECK(pw->unpaired() == 3);       // 50, 100'500, 300'800
+    CHECK(pw->replaced() == 1);       // 1000
+    CHECK(pw->out_of_range() == 2);   // 2000, 2500
+    const auto d = pw->data();
+    CHECK(d.size() == 100 && d[30] == 1 && d[5] == 1 && d[0] == 1 && d[20] == 1);
+    std::int64_t in_bins = 0;
+    for (auto v : d) in_bins += v;
+    CHECK(in_bins == 4);
+    CHECK(pw->index()[7] == 70);
+    g.unlock();
+    pw->clear_data();
+    CHECK(pw->count() == 0 && std::isnan(pw->mean_ps()) && std::isnan(pw->std_ps()));
+    bool threw = false;
+    try {
+        PulseWidth bad(1, 1, 10, 10);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+// The simulated FPGA in pulse-width mode: input 1 gives pulses `width1` wide
+// and input 2 pulses `width2` wide (Poisson starts, at least 40 ns apart);
+// the GPX2 model holds each rising edge until its falling edge is in.
+// Expects every width exact (the decoder works on the GPX2 time base) unless
+// a pulse is longer than the max pulse width, which must be reported as late.
+static void pw_case(const char* name, timestamp_t width1, timestamp_t width2, timestamp_t max_width, double rate_hz,
+                    double ppm, std::uint64_t jitter_ps, bool expect_late) {
+    const auto dir = std::filesystem::temp_directory_path() / ("dantagger_test_pw_" + std::to_string(getpid()));
+    TdcBackend::simulate_unplug();
+    auto& fake = TdcBackend::simulated_fpga();
+    fake.gpx_ppm = ppm;
+    fake.latency_ps = 600000;
+    fake.latency_jitter_ps = jitter_ps;
+    fake.drop_every = 0;
+    std::mutex mu;
+    std::mt19937_64 rng(11);
+    std::uint64_t next[2] = {0, 0};
+    std::uint64_t pulses[2] = {0, 0};
+    const timestamp_t width[2] = {width1, width2};
+    fake.event_source = [&](std::uint64_t t0, std::uint64_t t1, std::vector<std::pair<std::uint64_t, int>>& out) {
+        std::lock_guard<std::mutex> lock(mu);
+        for (int in = 0; in < 2; ++in) {
+            std::exponential_distribution<double> gap(rate_hz * 1e-12);
+            if (next[in] < t0) next[in] = t0 + static_cast<std::uint64_t>(gap(rng));
+            while (next[in] < t1) {
+                const std::uint64_t rise = next[in], fall = rise + static_cast<std::uint64_t>(width[in]);
+                out.emplace_back(rise, in);        // GPX2 channel 1 / 2: rising edges
+                out.emplace_back(fall, in + 2);    // GPX2 channel 3 / 4: falling edges
+                ++pulses[in];
+                next[in] = fall + 40'000 + static_cast<std::uint64_t>(gap(rng));
+            }
+        }
+    };
+    TdcOptions o;
+    o.simulate_fpga = true;
+    o.state_dir = dir.string();
+    Tagger tagger(std::make_unique<TdcBackend>(o));
+    tagger.set_pulse_width(true, max_width);
+    CHECK(tagger.pulse_width());
+    CHECK(((static_cast<TdcBackend&>(tagger.backend()).last_status().gpx.written[1] >> 4) & 3) == kPulseWidthCombine);
+    auto pw1 = std::make_shared<PulseWidth>(1, 3, 100, 1000);
+    auto pw2 = std::make_shared<PulseWidth>(2, 4, 100, 1000);
+    tagger.engine().add(pw1, false);
+    tagger.engine().add(pw2, false);
+    std::vector<int> chans{1, 2, 3, 4};
+    auto stream = std::make_shared<TimeTagStream>(50'000'000, chans);
+    tagger.engine().add(stream, false);
+    tagger.engine().start({pw1.get(), pw2.get(), stream.get()}, 20'000'000'000, true);   // 20 ms
+    tagger.engine().wait({pw1.get(), pw2.get(), stream.get()}, -1);
+    StreamBuffer b;
+    {
+        auto g = stream->guard();
+        b = stream->take();
+    }
+    bool ordered = true;
+    std::uint64_t rises[2] = {0, 0}, falls[2] = {0, 0};
+    for (std::size_t i = 0; i < b.timestamps.size(); ++i) {
+        if (i > 0) ordered &= b.timestamps[i] >= b.timestamps[i - 1];
+        if (b.types[i] != 0) continue;
+        const int c = b.channels[i];
+        if (c == 1 || c == 2) ++rises[c - 1];
+        if (c == 3 || c == 4) ++falls[c - 3];
+    }
+    tagger.engine().remove(stream.get());
+    for (int i = 0; i < 2000 && tagger.streaming(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto late = tagger.log().count("late");   // reported by the run's end at the latest
+    std::uint64_t truth[2];
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        truth[0] = pulses[0];
+        truth[1] = pulses[1];
+    }
+    auto g = pw1->guard();
+    std::printf("  %-44s input 1: %llu pulses (source %llu), mean %.3f ps; input 2: %llu (source %llu), mean %.3f ps; "
+                "late warnings %llu\n",
+                name, static_cast<unsigned long long>(pw1->count()), static_cast<unsigned long long>(truth[0]),
+                pw1->mean_ps(), static_cast<unsigned long long>(pw2->count()), static_cast<unsigned long long>(truth[1]),
+                pw2->mean_ps(), static_cast<unsigned long long>(late));
+    CHECK(ordered);
+    if (expect_late) {
+        CHECK(late > 0);
+    } else {
+        CHECK(late == 0);
+        for (const auto* p : {pw1.get(), pw2.get()}) {
+            const timestamp_t w = p == pw1.get() ? width1 : width2;
+            CHECK(p->count() > 20);
+            CHECK(p->min_ps() == w && p->max_ps() == w);   // exact
+            CHECK(p->mean_ps() == static_cast<double>(w) && p->std_ps() == 0.0);
+            CHECK(p->unpaired() == 0 && p->replaced() == 0);
+            // The stream saw the same window: every falling edge in it made a pair, and at most one
+            // rising edge (a pulse cut by the window end) did not.
+            const int in = p == pw1.get() ? 0 : 1;
+            CHECK(p->count() == falls[in] && (rises[in] == falls[in] || rises[in] == falls[in] + 1));
+            CHECK(p->count() <= truth[in]);
+        }
+    }
+    g.unlock();
+    tagger.engine().remove(pw1.get());
+    tagger.engine().remove(pw2.get());
+    // Off again: inputs 3 and 4 back, the policy configuration restored.
+    tagger.set_pulse_width(false);
+    CHECK(!tagger.pulse_width());
+    CHECK(((static_cast<TdcBackend&>(tagger.backend()).last_status().gpx.written[1] >> 4) & 3) == 0);
+    tagger.close();
+    fake.event_source = nullptr;
+    fake.latency_jitter_ps = 0;
+    fake.gpx_ppm = 0;
+    std::filesystem::remove_all(dir);
+}
+
+static void test_pulse_width_mode() {
+    pw_case("37.777 ns and 1.234 us pulses", 37'777, 1'234'567, kDefaultMaxPulseWidthPs, 200'000, 0.0, 0, false);
+    pw_case("+80 ppm, 1 us latency jitter", 25'001, 300'000, kDefaultMaxPulseWidthPs, 500'000, 80.0, 1'000'000, false);
+    // Compact records already give the watermark ~150 us of margin: 400 us pulses need the hold.
+    pw_case("400 us pulses (held 400 us)", 3'000, 400'000'000, kDefaultMaxPulseWidthPs, 5'000, 0.0, 0, false);
+    pw_case("400 us pulses, max 10 us: late", 3'000, 400'000'000, 10'000'000, 5'000, 0.0, 0, true);
+    // A 6-bit reference index (8 us wrap) cannot hold 1 ms: refused before the board is touched.
+    const auto dir = std::filesystem::temp_directory_path() / ("dantagger_test_pw6_" + std::to_string(getpid()));
+    TdcBackend::simulate_unplug();
+    TdcOptions o;
+    o.simulate_fpga = true;
+    o.state_dir = dir.string();
+    o.ref_index_bits = 6;
+    o.stop_bits = 18;
+    {
+        Tagger tagger(std::make_unique<TdcBackend>(o));
+        bool threw = false;
+        try {
+            tagger.set_pulse_width(true, kDefaultMaxPulseWidthPs);
+        } catch (const std::invalid_argument& e) {
+            threw = std::string(e.what()).find("reference index") != std::string::npos;
+        }
+        CHECK(threw);
+        CHECK(!tagger.pulse_width());
+        CHECK(((static_cast<TdcBackend&>(tagger.backend()).last_status().gpx.written[1] >> 4) & 3) == 0);
+        bool bad_max = false;
+        try {
+            tagger.set_pulse_width(true, 0);
+        } catch (const std::invalid_argument&) {
+            bad_max = true;
+        }
+        CHECK(bad_max);
+    }
+    // Lifecycle: an automatic open applies the policy (mode off); SetupMode::none keeps the board's mode.
+    o.ref_index_bits = 0;
+    o.stop_bits = 0;
+    {
+        Tagger tagger(std::make_unique<TdcBackend>(o));
+        tagger.set_pulse_width(true);
+    }
+    {
+        o.setup = SetupMode::none;
+        Tagger tagger(std::make_unique<TdcBackend>(o), SettingsPolicy::restart);
+        CHECK(tagger.pulse_width());
+        auto& b = static_cast<TdcBackend&>(tagger.backend());
+        b.run_setup(false);   // "Set up the board" keeps the mode
+        CHECK(b.current_pulse_width() && b.setup_action() == "skipped");
+        tagger.reset();
+        CHECK(!tagger.pulse_width() && !b.current_pulse_width());
+        o.setup = SetupMode::automatic;
+    }
+    {
+        Tagger tagger(std::make_unique<TdcBackend>(o));
+        tagger.set_pulse_width(true);
+    }
+    {
+        Tagger tagger(std::make_unique<TdcBackend>(o));
+        CHECK(!tagger.pulse_width());
+        CHECK(static_cast<TdcBackend&>(tagger.backend()).setup_action() == "configured");
+    }
+    std::filesystem::remove_all(dir);
+}
+
+// The signal simulator in pulse-width mode, and a recording that keeps the mode.
+static void test_pulse_width_sim_and_file() {
+    std::array<SimSignal, kNumChannels> sig{};
+    sig[0].kind = SimSignal::Kind::periodic;
+    sig[0].rate_hz = 1e6;
+    sig[0].width_ps = 20'000;
+    sig[0].width_jitter_ps = 30;
+    sig[2].kind = SimSignal::Kind::poisson;   // input 3: off in pulse-width mode
+    sig[2].rate_hz = 1e5;
+    Tagger tagger(std::make_unique<SimBackend>(sig, -1.0, 3));
+    tagger.set_pulse_width(true);
+    auto pw = std::make_shared<PulseWidth>(1, 3, 1, 40'000);
+    auto cr = std::make_shared<Countrate>(std::vector<int>{1, 3});
+    tagger.engine().add(pw, false);
+    tagger.engine().add(cr, false);
+    tagger.engine().start({pw.get(), cr.get()}, 20'000'000'000, true);
+    tagger.engine().wait({pw.get(), cr.get()}, -1);
+    {
+        auto g = pw->guard();
+        std::printf("  simulated 20 ns pulses (30 ps rms): %llu pulses, mean %.3f ps, std %.3f ps\n",
+                    static_cast<unsigned long long>(pw->count()), pw->mean_ps(), pw->std_ps());
+        CHECK(pw->count() > 19'000 && pw->count() <= 20'001);
+        CHECK(std::fabs(pw->mean_ps() - 20'000.0) < 2.0);           // 30 ps / sqrt(20000) = 0.2 ps
+        CHECK(std::fabs(pw->std_ps() - 30.0) < 2.0);
+        const auto rates = cr->rates();
+        CHECK(std::fabs(rates[0] - rates[1]) < 0.01 * rates[0]);   // channel 3 = falls of input 1, not input 3's Poisson
+    }
+    tagger.set_pulse_width(false);
+    CHECK(!tagger.pulse_width());
+
+    // Recording: the sidecar keeps the mode and the hold; the replay decodes with them.
+    const auto dir = std::filesystem::temp_directory_path() / ("dantagger_test_pwrec_" + std::to_string(getpid()));
+    std::filesystem::create_directories(dir);
+    TdcBackend::simulate_unplug();
+    auto& fake = TdcBackend::simulated_fpga();
+    std::mutex mu;
+    std::uint64_t next = 0;
+    fake.event_source = [&](std::uint64_t t0, std::uint64_t t1, std::vector<std::pair<std::uint64_t, int>>& out) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (next < t0) next = t0 + 1000;
+        for (; next < t1; next += 5'000'000) {   // 200 kHz, 2.5 us wide
+            out.emplace_back(next, 0);
+            out.emplace_back(next + 2'500'000, 2);
+        }
+    };
+    TdcOptions o;
+    o.simulate_fpga = true;
+    o.state_dir = (dir / "state").string();
+    StreamRecorder::Options ro;
+    ro.path = (dir / "pw.bin").string();
+    {
+        Tagger live(std::make_unique<TdcBackend>(o), SettingsPolicy::restart);
+        live.set_pulse_width(true, 50'000'000);
+        auto& backend = static_cast<TdcBackend&>(live.backend());
+        auto rec = std::make_shared<StreamRecorder>(ro);
+        backend.add_tap(rec);
+        stream_tags(live, 4'000'000'000);
+        backend.remove_tap(rec.get());
+        rec->finish();
+    }
+    fake.event_source = nullptr;
+    Tagger replay(std::make_unique<FileBackend>(ro.path));
+    const auto& info = static_cast<FileBackend&>(replay.backend()).stream_info();
+    CHECK(info.channel_combine == kPulseWidthCombine && info.max_pulse_width_ps == 50'000'000);
+    CHECK(replay.pulse_width() && replay.max_pulse_width() == 50'000'000);
+    bool threw = false;
+    try {
+        replay.set_pulse_width(false);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
+    auto rpw = std::make_shared<PulseWidth>(1, 3, 1000, 10'000);
+    replay.engine().add(rpw, false);
+    replay.engine().start({rpw.get()}, -1, true);
+    auto& fb = static_cast<FileBackend&>(replay.backend());
+    while (!fb.finished()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    replay.engine().wait_drained();
+    {
+        auto g = rpw->guard();
+        CHECK(rpw->count() > 500 && rpw->min_ps() == 2'500'000 && rpw->max_ps() == 2'500'000);
+    }
+    CHECK(replay.log().count("late") == 0);
+    replay.close();
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
     std::printf("saved tag streams (recorder -> file backend)\n");
     test_saved_streams();
@@ -716,6 +1055,12 @@ int main() {
     test_merger();
     std::printf("lifecycle\n");
     test_lifecycle();
+    std::printf("pulse width (measurement)\n");
+    test_pulse_width_measurement();
+    std::printf("pulse-width mode (simulated FPGA)\n");
+    test_pulse_width_mode();
+    std::printf("pulse-width mode (signal simulator, saved stream)\n");
+    test_pulse_width_sim_and_file();
     std::printf("hardware path (simulated FPGA)\n");
     test_hardware_path();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

@@ -37,6 +37,15 @@
 // Each run decodes with the GPX2 configuration and clocking the board
 // reports at its start, so a configuration made by hand in the app decodes
 // correctly too.
+//
+// Pulse-width mode (common.hpp; set_pulse_width): the policy configuration
+// with CHANNEL_COMBINE = 2.  No firmware change is involved: the FPGA accepts
+// the code (TDC_Firmware PROTOCOL.md 2.1) and decodes the four LVDS lanes
+// alike.  A run in this mode decodes with the hold allowance (the GPX2 keeps
+// a rising edge until its falling edge is in) and refuses to start if the
+// reference index would wrap within that allowance.  Opening in
+// SetupMode::automatic applies the policy, so it ends pulse-width mode (as
+// it ends a high-resolution mode); SetupMode::none keeps the board's mode.
 
 #include "backend.hpp"
 #include "record_decoder.hpp"
@@ -112,7 +121,12 @@ struct TdcOptions {
 // The GPX2 configuration of the frame policy above, for an image with
 // `timing`; non-zero overrides replace the widths.  Throws tdcctl::ArgumentError.
 tdcctl::GpxConfig policy_gpx_config(const tdcctl::LinkTiming& timing, double refclk_hz, int high_resolution,
-                                    int ref_bits_override = 0, int stop_bits_override = 0, bool ddr = true);
+                                    int ref_bits_override = 0, int stop_bits_override = 0, bool ddr = true,
+                                    int channel_combine = 0);
+// Why a run in pulse-width mode with this STATUS cannot hold pulses up to
+// `max_width_ps` (the reference index would wrap within the hold), or empty.
+// Empty too when the STATUS is not in pulse-width mode.
+std::string pulse_width_problem(const tdcctl::Response& status, double refclk_hz, timestamp_t max_width_ps);
 
 // "Release 3 (design 0x54440003)", "Release 2 (...)", "Release 1 (...)" or "unknown design ...".
 std::string release_name(std::uint32_t design_version);
@@ -140,6 +154,9 @@ public:
     double current_trigger(int channel) override;
     double current_hysteresis(int channel) override;
     int current_resolution() override;
+    void set_pulse_width(bool on, timestamp_t max_width_ps) override;
+    bool current_pulse_width() override;
+    timestamp_t max_pulse_width() const override { return max_pulse_width_ps_; }
     timestamp_t min_deadtime() const override;
     double readout_limit() const override;
     std::string info() override;
@@ -208,6 +225,8 @@ private:
     double refclk_hz_{8.0e6};
     int ref_override_{0}, stop_override_{0};
     int high_resolution_{0};       // wanted HIGH_RESOLUTION code (setHighResolution)
+    int channel_combine_{0};       // wanted CHANNEL_COMBINE code (0, or 2: pulse-width mode)
+    timestamp_t max_pulse_width_ps_{kDefaultMaxPulseWidthPs};
     int compact_mode_{-1};         // TdcOptions::compact after the env override
     bool open_{false};
 

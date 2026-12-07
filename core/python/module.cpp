@@ -91,6 +91,8 @@ SimSignal parse_signal(const py::dict& d) {
     num("delay", s.delay_ps);
     num("dark_rate", s.dark_hz);
     num("amplitude", s.amplitude_v);
+    num("width", s.width_ps);
+    num("width_jitter", s.width_jitter_ps);
     if (d.contains("ref")) s.ref = d["ref"].cast<int>();
     return s;
 }
@@ -120,6 +122,10 @@ PYBIND11_MODULE(_dantagger, mod) {
         .def("delay", &Tagger::delay)
         .def("set_resolution", &Tagger::set_resolution, py::call_guard<py::gil_scoped_release>())
         .def("resolution", &Tagger::resolution)
+        .def("set_pulse_width", &Tagger::set_pulse_width, py::arg("on"), py::arg("max_width_ps") = kDefaultMaxPulseWidthPs,
+             py::call_guard<py::gil_scoped_release>())
+        .def("pulse_width", &Tagger::pulse_width)
+        .def("max_pulse_width", &Tagger::max_pulse_width)
         .def("reset", &Tagger::reset, py::call_guard<py::gil_scoped_release>())
         .def("close", &Tagger::close, py::call_guard<py::gil_scoped_release>())
         .def("closed", &Tagger::closed)
@@ -313,6 +319,38 @@ PYBIND11_MODULE(_dantagger, mod) {
         .def("index", [](HistogramH& h) {
             auto g = h.m->guard();
             return to_array(h.as<Histogram>().index());
+        });
+
+    struct PulseWidthH : Handle {
+        using Handle::Handle;
+    };
+    py::class_<PulseWidthH, Handle>(mod, "PulseWidth")
+        .def(py::init([](std::shared_ptr<Tagger> t, int rising, int falling, timestamp_t binwidth, int n_bins, bool autostart) {
+            return new PulseWidthH(std::move(t), std::make_shared<PulseWidth>(rising, falling, binwidth, n_bins), autostart);
+        }))
+        .def("data", [](PulseWidthH& h) {
+            auto g = h.m->guard();
+            return to_array(h.as<PulseWidth>().data());
+        })
+        .def("index", [](PulseWidthH& h) {
+            auto g = h.m->guard();
+            return to_array(h.as<PulseWidth>().index());
+        })
+        .def("stats", [](PulseWidthH& h) {
+            auto g = h.m->guard();
+            const auto& p = h.as<PulseWidth>();
+            py::dict d;
+            d["count"] = p.count();
+            d["mean"] = p.mean_ps();
+            d["std"] = p.std_ps();
+            d["min"] = p.min_ps();
+            d["max"] = p.max_ps();
+            d["rising"] = p.rising_seen();
+            d["falling"] = p.falling_seen();
+            d["unpaired"] = p.unpaired();
+            d["replaced"] = p.replaced();
+            d["out_of_range"] = p.out_of_range();
+            return d;
         });
 
     struct CorrelationH : Handle {

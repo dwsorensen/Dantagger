@@ -1,6 +1,6 @@
 # Dantagger (unified): agent instructions and project record
 
-Last updated: 2026-11-16
+Last updated: 2026-12-07
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
@@ -16,6 +16,19 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   measurement core.
 
 ## User instructions
+
+- 2026-12-03: "When a measurement is closed I want the app to forget about
+  it entirely" and "instead of entering a resistance value for hysteresis
+  have a slider that shows the calculated hysteresis in mV". Done (on branch
+  `pulse-width-mode`, merged into `main` and pushed 2026-12-07; see Decisions, "Closing forgets" and
+  "Hysteresis slider").
+
+- 2026-12-03: "Go ahead and implement pulse-width mode on dantagger" (after
+  a feasibility report: the TDC-GPX2 has no START/STOP mode; its
+  CHANNEL_COMBINE = "pulse width" times both edges of STOP1/STOP2, and
+  TDC_Firmware release 3 already accepts it, so no firmware change). Goal:
+  average pulse widths. Done on branch `pulse-width-mode` (merged into `main` and pushed 2026-12-07; see
+  Decisions, "Pulse-width mode").
 
 - 2026-11-16: "add the ability to track coincidences between channels" in
   the Countrate panel: an **"Add coincidence countrate"** button adds a
@@ -245,16 +258,67 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   (live or file replay) and `adopt_edited()` swaps them with the old ones;
   coincidences on a right-hand axis by default.
 
-## Status (2026-11-16)
+- **Pulse-width mode (2026-12-03).** GPX2 CHANNEL_COMBINE 2: GPX2 channels
+  3/4 time the falling edges of STOP1/STOP2. **No firmware change**: the FPGA
+  only refuses code 3 (`tdc_engine.sv` `gpx_cfg_ok`) and decodes the four
+  lanes alike. Naming: the core keeps channels 1-4; in this mode 3 and 4 are
+  the falling edges of inputs 1 and 2, which Python and the app name -1 and
+  -2 (Swabian's falling-edge numbers; `dt::pulse_width_slot/name`, Python
+  `_channel`, app `ui::channel_label`); inputs 3/4 are off (Python
+  `ValueError`). Trigger/hysteresis of -1 are input 1's (Python `_input`);
+  delay and dead time per edge. **Hold:** the GPX2 reads a rising edge out
+  only with its falling edge, so a rising-edge record arrives up to one
+  pulse width late; `DecoderConfig::hold_ps` (= the max pulse width, default
+  1 ms, at most 100 ms) widens the prediction error and the watermark
+  margin, and `pulse_width_problem` refuses a run (and `set_pulse_width` a
+  frame) whose reference index wraps within 4 x (latency + hold). Tags
+  behind the watermark are counted (`DecoderStats::late`) and reported
+  during the run (warning kind "late", at most once a second; Python banner)
+  instead of being moved silently. Mode switch: `Backend::set_pulse_width`
+  (TdcBackend reconfigures the GPX2 with the policy + combine; SimBackend
+  makes falls at `width_ps` +- `width_jitter_ps`; FileBackend keeps the
+  recording's mode from the sidecar `channel_combine` / `max_pulse_width_ps`,
+  else register 1 of `gpx_registers`; Replay has none). Lifecycle: an
+  automatic open applies the policy (mode off, as for HIGH_RESOLUTION);
+  SetupMode::none keeps the board's mode and "Set up the board" keeps it;
+  `reset()` turns it off. Python refuses to switch while a measurement or
+  coincidence uses core channel 3 or 4 (`TimeTagger._users`, `_slots`); the
+  app disables the switch while streaming. **PulseWidth** (core, Python,
+  app panel): start-stop pairing (a rising tag waits; a second one replaces
+  it; a falling tag with none waiting is unpaired), exact 128-bit sums for
+  mean and sample std, min/max, histogram; a gap forgets the waiting edge.
+  FakeFpga models the hold (`hold_rising_edges`). Simulation finding: the
+  std counts every pulse, so a few glitch pairs (a dark count inside a
+  pulse) widen it (24 ps for a 15 ps core in the app self-test); the fit or
+  the histogram shows the core.
+
+- **Closing forgets (2026-12-03).** Closing a panel stops it, detaches its
+  measurement and virtual channels (as before), writes `session.ini` at once,
+  clears its ImGui window settings (`ClearWindowSettings` at the top of the
+  next frame) and, at startup, drops ini layouts of `###panel` windows not in
+  the session. A panel has two numbers: `number()` (title; a new panel takes
+  the lowest one no open panel has) and `id()` (internal key: window name,
+  file dialogs, CSV keys, probes; never reused within a run) so no ImGui or
+  ImPlot state (zoom, hidden legend items) of a closed panel reaches a new
+  one. Saved raw tag files are not deleted.
+- **Hysteresis slider (2026-12-03).** `ui::hysteresis_slider` (channel table
+  both layouts, scan page): label = `hysteresis_mv` of the snapped step;
+  position log-scale in resistance (5075 Ω left/least … 75 Ω right/most:
+  75-800 Ω gets 56 % of the travel), snapped to the 257 wiper steps, all
+  reachable; applied on release only (each change is an I²C write and pauses
+  runs). Ω shown beside it. Python and `tdcctl` still take ohms.
+
+## Status (2026-12-03)
 
 | Part | State |
 |---|---|
 | Copy, provenance, build (`build.py`) | Done; `docs/PROVENANCE.md`, `docs/copied_sha256.txt` |
 | Host library tests (TDC_Firmware) | 166 checks PASS (also ASan/UBSan), with compact records (packer/expander round trip, bad streams, frames, FakeFpga runs, refusals) |
-| Core C++ tests | 4,493,882 checks PASS (also ASan/UBSan): coincidence virtual channels (chunking invariance, run gap and overflow resets, numbering), release-3 (compact and 64-bit), release-2 and release-1 policy frames on the simulated FPGA, windows across run gaps, recorder -> file backend round trip (from run start, joined mid-run, time limit) |
-| Python tests | 39 PASS, bit-exact against Swabian (oracle), coincidences included (`tests/test_coincidence.py`, oracle `test_coincidence_against_swabian`) |
+| Pulse-width mode | Implemented 2026-12-03 (core, Python, app; branch `pulse-width-mode`, merged into `main` 2026-12-07). C++: PulseWidth pairing/statistics/gaps; simulated FPGA in the mode with exact widths (37.777 ns, 1.234 us, 25.001 ns with +80 ppm and 1 us latency jitter, 400 us held), late detection (400 us pulses, 10 us max), refusal with a 6-bit index, lifecycle; signal simulator (20 ns +- 30 ps); recording -> replay keeps the mode. Python `tests/test_pulse_width.py` 6 PASS. App self-test steps 26-27 (12.5 ns pulses: mean 12 499.47 ps, fit sigma 15.0 ps). **Not on the board yet** (open item 9) |
+| Core C++ tests | 4,493,997 checks PASS 2026-12-03 (also ASan/UBSan; every normal-mode hardware case also checks that no tag arrives late): pulse-width mode (above), coincidence virtual channels (chunking invariance, run gap and overflow resets, numbering), release-3 (compact and 64-bit), release-2 and release-1 policy frames on the simulated FPGA, windows across run gaps, recorder -> file backend round trip (from run start, joined mid-run, time limit) |
+| Python tests | 44 of 45 PASS 2026-12-03, bit-exact against Swabian (oracle), coincidences and pulse width included. `test_api_coverage` FAILS since SDE added `tomography_hist_autotune_new.py` (2026-11-23), which calls `tagger.sync()`: Dantagger has no `sync` (unrelated to pulse width; not addressed) |
 | Benchmarks | as SDE/Dantagger within noise: end to end tomography set 55-59 M tags/s, HistogramND 360-372, decoder 85-99 M records/s (noisy). 2026-11-16 against `main` side by side: equal within noise except HistogramND 4 ps ~7 % lower, also with HistogramND's code reverted (code placement, not the change); Countrate 1-4 + 3 coincidences end to end ~28 M tags/s (loaded PC) |
-| App | `build/app/dantagger`; `--selftest` 29 steps PASS (coincidences: 1+2 at 8 k/s within 1 ns, ~80/s within 100 ps, 1+3 at the accidental estimate, the Add button with channels 1 and 2 hidden), screenshots; `--snapshot` works against the simulator |
+| App | `build/app/dantagger`; `--selftest` 33 steps PASS 2026-12-03 (incl. pulse-width mode on/off and a Pulse width panel; closing a panel forgets it; hysteresis slider click applied and read back) (coincidences: 1+2 at 8 k/s within 1 ns, ~80/s within 100 ps, 1+3 at the accidental estimate, the Add button with channels 1 and 2 hidden), screenshots; `--snapshot` works against the simulator |
 | Hardware | Release 2 on the board 2026-10-22: calibrated 250 MHz DDR, link ~28 M records/s, 23.35 M tags/s live with 0 dropped (TDC_Firmware `project_1/results/2026-10-22-release2-hw/`) |
 | Release 3 | **Built and verified 2026-10-23, packaged** in TDC_Firmware `releases/release-3/` (tag `release-3`; BIN `ecc9ff7f…bad97f`): every build gate, full bench, RTL -> host cross-check with `build/rtl_frames` (271 frames, 33 compact, 0 failures), mutation 67/67. Host support here. **Not yet on the board** (open item 8) |
 
@@ -284,6 +348,14 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 8. Release 3 on the board: TDC_Firmware `project_1/README_HW_TEST_R3.md`
    (load to RAM, set up as release 2, `usb_bench --format both`, a compact
    stream, real signals; `DANTAGGER_COMPACT=0` falls back to 64-bit).
+
+9. **Pulse-width mode on the board** (2026-12-03): nothing has run on
+   hardware. Suggested first check: a generator pulse of known width into
+   input 1, app TDC page "Pulse-width mode" on, a Pulse width panel (1 / -1),
+   two widths (their difference cancels the fixed rise/fall offset); confirm
+   the GPX2 readback shows register 1 = 0x2F and no "late" warnings. Open
+   question for the datasheet: whether PIN_ENA_STOP3/4 must be set for
+   SDO3/4 to run in this mode (the policy keeps all four enabled).
 
 ## How to work here
 
@@ -370,3 +442,17 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   panel ("Add coincidence countrate", accidental estimate, right-hand axis,
   CSV, session); `Panel::make(dt::Tagger&)`; tests (C++, Python reference
   and oracle, self-test steps); benchmark line. README stale switch note fixed.
+- 2026-12-03: Pulse-width mode (GPX2 CHANNEL_COMBINE 2; no firmware change):
+  core (naming helpers, decoder hold and late count, backends, Tagger,
+  PulseWidth, recorder/file sidecar keys), FakeFpga hold model, Python
+  (`setPulseWidthMode`, channels -1/-2, `PulseWidth`, "late" banner), app
+  (TDC page switch, manual "Pulse width", channel labels, Pulse width panel,
+  simulated pulses, self-test steps), tests (C++, `tests/test_pulse_width.py`),
+  README, provenance. Falling-edge banner renamed ("NEED PULSE-WIDTH MODE").
+- 2026-12-03: Closing a measurement forgets it (session written at once,
+  window layout cleared, number reused with a fresh internal key, stale
+  panel layouts purged at startup); hysteresis is a slider in mV (log scale
+  in Ω, rheostat steps, applied on release) in the channel table and the
+  scan page. Self-test steps 31-32 (33 steps PASS).
+- 2026-12-07: Pulse-width mode, closing forgets and the hysteresis slider
+  committed on `pulse-width-mode`, merged into `main` and pushed (user request).

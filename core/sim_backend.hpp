@@ -6,7 +6,11 @@
 // detector clicks correlated with a periodic channel), generated in time
 // order and paced to the wall clock (`speed` = 1 real time; <= 0 as fast as
 // possible).  A channel only produces tags while its trigger level is below
-// the signal amplitude, so trigger scans behave plausibly.
+// the signal amplitude, so trigger scans behave plausibly.  Every tag is the
+// rising edge of a pulse `width_ps` long (+ gaussian `width_jitter_ps`); in
+// pulse-width mode inputs 1 and 2 also give their falling edges on core
+// channels 3 and 4 (Swabian -1, -2) and inputs 3 and 4 are off, as on the
+// board.
 //
 // ReplayBackend: given tags (time-ordered), replayed into the engine; after
 // the last tag the timeline keeps advancing (empty) so windows can finish.
@@ -33,6 +37,8 @@ struct SimSignal {
     double delay_ps{0};         // detector: delay from the reference pulse
     double dark_hz{0};          // detector: extra Poisson clicks
     double amplitude_v{1.0};    // tags only while the trigger level is below this
+    double width_ps{5000};      // pulse width (falling edge after the rising one; pulse-width mode)
+    double width_jitter_ps{0};  // gaussian sigma of the width, clamped to +-8 sigma (and >= 0 width)
 };
 
 class SimBackend final : public Backend {
@@ -50,6 +56,12 @@ public:
     double current_trigger(int channel) override { return trigger_[static_cast<std::size_t>(channel - 1)]; }
     double current_hysteresis(int channel) override { return hysteresis_[static_cast<std::size_t>(channel - 1)]; }
     int current_resolution() override { return resolution_; }
+    void set_pulse_width(bool on, timestamp_t max_width_ps) override {
+        pulse_width_ = on;
+        max_pulse_width_ = max_width_ps;
+    }
+    bool current_pulse_width() override { return pulse_width_; }
+    timestamp_t max_pulse_width() const override { return max_pulse_width_; }
     timestamp_t min_deadtime() const override { return 0; }
     double readout_limit() const override { return 0; }
     std::string info() override;
@@ -69,6 +81,8 @@ private:
     timestamp_t last_end_{0};
     std::chrono::steady_clock::time_point opened_;
     int resolution_{1};
+    bool pulse_width_{false};
+    timestamp_t max_pulse_width_{kDefaultMaxPulseWidthPs};
 };
 
 class ReplayBackend final : public Backend {

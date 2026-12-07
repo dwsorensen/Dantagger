@@ -35,6 +35,15 @@ public:
     virtual double current_trigger(int channel) = 0;
     virtual double current_hysteresis(int channel) = 0;
     virtual int current_resolution() { return 1; }
+    // Pulse-width mode (common.hpp): on, inputs 1 and 2 are timed on both
+    // edges (falling edges on core channels 3 and 4) and inputs 3 and 4 are
+    // off.  `max_width_ps` bounds how long the hardware may hold a rising
+    // edge back while it waits for the falling one.
+    virtual void set_pulse_width(bool on, timestamp_t /*max_width_ps*/) {
+        if (on) throw std::invalid_argument("this time tagger has no pulse-width mode");
+    }
+    virtual bool current_pulse_width() { return false; }
+    virtual timestamp_t max_pulse_width() const { return 0; }
     // Shortest pulse-to-pulse spacing the hardware resolves (ps).
     virtual timestamp_t min_deadtime() const = 0;
     // Readout limit per channel in events/s (0: none), for the saturation warning.

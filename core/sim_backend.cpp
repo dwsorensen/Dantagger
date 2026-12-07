@@ -53,9 +53,11 @@ SimBackend::SimBackend(const std::array<SimSignal, kNumChannels>& signals, doubl
         }
         if ((s.kind == SimSignal::Kind::periodic || s.kind == SimSignal::Kind::poisson) && !(s.rate_hz > 0))
             throw std::invalid_argument("simulated channel " + std::to_string(c + 1) + ": rate must be > 0");
-        max_jitter = std::max(max_jitter, s.jitter_ps);
+        if (!(s.width_ps >= 0) || !(s.width_jitter_ps >= 0))
+            throw std::invalid_argument("simulated channel " + std::to_string(c + 1) + ": width and width jitter must be >= 0");
+        max_jitter = std::max(max_jitter, std::max(s.jitter_ps, s.width_jitter_ps));
     }
-    margin_ = static_cast<timestamp_t>(std::ceil(8.0 * max_jitter)) + 1;
+    margin_ = static_cast<timestamp_t>(std::ceil(16.0 * max_jitter)) + 1;   // rising jitter + width jitter
 }
 
 double SimBackend::set_trigger(int channel, double volts) {
@@ -73,6 +75,8 @@ std::string SimBackend::info() {
         if (s.kind == SimSignal::Kind::poisson || s.kind == SimSignal::Kind::periodic) o << " " << s.rate_hz << " Hz";
         if (s.kind == SimSignal::Kind::detector)
             o << " on channel " << s.ref << ", efficiency " << s.efficiency << ", delay " << s.delay_ps << " ps";
+        if (pulse_width_ && c < 2) o << ", pulses " << s.width_ps << " ps wide (+- " << s.width_jitter_ps << " ps)";
+        if (pulse_width_ && c >= 2) o << " (off: pulse-width mode)";
         o << "\n";
     }
     return o.str();
@@ -99,6 +103,8 @@ void SimBackend::generate(timestamp_t t0, timestamp_t t1, RawChunk& chunk) {
         auto& out = pending_[static_cast<std::size_t>(c)];
         const bool armed = trigger_[static_cast<std::size_t>(c)] < s.amplitude_v;
         if (!armed || s.kind == SimSignal::Kind::none) continue;
+        if (pulse_width_ && c >= 2) continue;   // inputs 3 and 4 are off; their GPX2 channels time 1 and 2's falls
+        const std::size_t first_new = out.size();
         if (s.kind == SimSignal::Kind::poisson) {
             poisson_times(s.rate_hz, out);
         } else if (s.kind == SimSignal::Kind::periodic) {
@@ -125,6 +131,13 @@ void SimBackend::generate(timestamp_t t0, timestamp_t t1, RawChunk& chunk) {
                 }
             }
             poisson_times(s.dark_hz, out);
+        }
+        if (pulse_width_) {   // the falling edges of this step's pulses
+            auto& fall = pending_[static_cast<std::size_t>(c + 2)];
+            for (std::size_t i = first_new; i < out.size(); ++i)
+                fall.push_back(out[i] + std::max<timestamp_t>(0, static_cast<timestamp_t>(std::llround(s.width_ps)) +
+                                                                     jitter(s.width_jitter_ps)));
+            std::sort(fall.begin(), fall.end());
         }
         std::sort(out.begin(), out.end());
     }
