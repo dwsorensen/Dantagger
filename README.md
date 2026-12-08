@@ -123,8 +123,8 @@ Every panel has:
   tags; only the app does, and only when asked.
 - Settings (applied on Start, or *Apply* while running, which clears), the
   shared channel table, and the view:
-  - **Countrate**: rate tiles (counts / capture, Swabian), spread, rate
-    history plot, CSV. **Add coincidence countrate** (up to 8): the
+  - **Countrate**: rate tiles (the rate over the last second only), rate
+    history plot, CSV (counts / capture, Swabian). **Add coincidence countrate** (up to 8): the
     coincidences per second of the chosen channels (two or more) within a
     window, as a tile (with the accidental rate the inputs' rates imply,
     `Σᵢ Rᵢ ∏ⱼ≠ᵢ (1 − e^(−Rⱼ·W))`) and a line in the history plot, on its own
