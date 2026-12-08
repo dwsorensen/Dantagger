@@ -135,8 +135,8 @@ protected:
         }
         ImGui::PushTextWrapPos(0);
         ui::dim_text("Big number = counts in the last second / time (the whole-capture average until a second has "
-                     "passed; a file shows its whole capture). \"avg\" = counts / capture duration over the whole capture "
-                     "(Swabian Countrate.getData), which the CSV export saves. The history below samples the rate "
+                     "passed; a file shows its whole capture). The CSV export saves counts / capture duration over the whole "
+                     "capture (Swabian Countrate.getData). The history below samples the rate "
                      "between two looks at the data (about 10 per second).");
         ImGui::PopTextWrapPos();
 
@@ -253,28 +253,6 @@ protected:
                 ImGui::SetTooltip(use_file ? "Average over the file's whole capture" : "Counts per second over the last second");
             ImGui::PopFont();
             ImGui::PushFont(ui::fonts.small);
-            ui::dim_text("%s counts", ui::fmt_count(static_cast<std::uint64_t>(totals_[static_cast<std::size_t>(se.pos)])).c_str());
-            if (!history_.empty()) {
-                // spread of the sampled rates over the shown history
-                double sum = 0, sum2 = 0;
-                int k = 0;
-                for (const auto* s : vis) {
-                    const double x = s->rate[static_cast<std::size_t>(se.pos)];
-                    sum += x;
-                    sum2 += x * x;
-                    ++k;
-                }
-                const double mean = k ? sum / k : 0;
-                const double sd = k > 1 ? std::sqrt(std::max(0.0, (sum2 - k * mean * mean) / (k - 1))) : 0;
-                const double avg = rates_[static_cast<std::size_t>(se.pos)];
-                ui::dim_text("avg %s · spread %.2g %%", std::isnan(avg) ? "—" : ui::fmt_rate(avg).c_str(),
-                             mean > 0 ? 100 * sd / mean : 0.0);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("avg: counts / capture duration over the whole capture\n"
-                                      "spread: relative standard deviation of the sampled rates in the shown history");
-            } else {
-                ui::dim_text(" ");
-            }
             if (se.coinc >= 0) {
                 const double acc = accidental(se.coinc);
                 if (std::isnan(acc)) ui::dim_text(" ");

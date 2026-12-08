@@ -17,6 +17,14 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 
 ## User instructions
 
+- 2026-12-08: Countrate: "I only want the channels to show the largest text
+  which is the current countrate. Remove the cumulative count total and also
+  the avg / spread metrics. Push to remote and rebuild". Done: a tile shows
+  its title and the last-second rate (coincidence tiles keep the window and
+  the accidental estimate); the metrics and CSV are unchanged. Merged into
+  `main`, pushed, rebuilt (lab PC: build with `/usr/bin/python3.10`; the
+  SDE venv path in README does not exist here). Self-test 34 steps PASS.
+
 - 2026-12-08: "automatically [apply] saved comparator values to the board at
   the start of a measurement, only if they differ from what's on the board".
   Done: `Device::apply_saved_comparator_if_differs()` (synchronous, from
@@ -483,3 +491,6 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 - 2026-12-08: Event log to a file and the saved comparator applied at a
   measurement's start (user requests); committed on `event-log-comparator`,
   merged into `main` and pushed.
+- 2026-12-08: Countrate tiles show only the current rate (no total counts,
+  avg or spread; user request); branch `countrate-tiles-rate-only`, merged
+  into `main` and pushed.
