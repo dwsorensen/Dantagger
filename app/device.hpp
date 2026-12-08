@@ -17,8 +17,8 @@
 // shared by every measurement and persistent (user, 2026-10-22): they are
 // kept in the config folder and the app's own values.  The board keeps its
 // comparator values until it loses power; if they differ from the saved ones
-// when the app connects, the app says so and offers to apply them (it never
-// does that by itself).  Delay and dead time are software and are applied to
+// when the app connects, the app says so and offers to apply them; starting a
+// measurement applies the differing ones (user, 2026-12-08).  Delay and dead time are software and are applied to
 // the tagger on every connect (and to file replays).
 
 #include "rate_monitor.hpp"
@@ -163,6 +163,11 @@ public:
     void set_delay(int channel, std::int64_t ps);
     void set_deadtime(int channel, std::int64_t ps);
     void apply_saved_comparator();      // the saved trigger/hysteresis to the board
+    // At a measurement's start (user, 2026-12-08): the saved trigger level /
+    // hysteresis of each channel whose board value differs, applied now on the
+    // calling thread so the measurement starts with them; nothing when they
+    // match.  Throws when the board refuses.
+    void apply_saved_comparator_if_differs();
     void adopt_board_comparator();      // the board's values become the saved ones
 
     View view();

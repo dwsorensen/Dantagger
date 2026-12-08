@@ -36,12 +36,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 extern const int k_icon_count;
 extern const int k_icon_sizes[];
@@ -89,11 +92,43 @@ struct Args {
 };
 
 // ---- log ------------------------------------------------------------------------------
+// Every line is also appended to dir/dantagger-YYYY-MM-DD.log (user, 2026-12-08:
+// to diagnose a lost connection after the fact), flushed per line so a crash
+// keeps it.  dir: <data folder>/logs, or the self-test folder.
 struct LogView {
     std::deque<app::LogLine> lines;
     bool scroll{false};
+    std::string dir;
+    std::string file_path;
+    std::ofstream file;
+    bool file_failed{false};
+    void to_file(const char* level, const std::string& text) {
+        if (dir.empty()) return;
+        const std::time_t now = std::time(nullptr);
+        std::tm tm{};
+        localtime_r(&now, &tm);
+        char day[16], stamp[32];
+        std::strftime(day, sizeof day, "%Y-%m-%d", &tm);
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &tm);
+        const std::string path = dir + "/dantagger-" + day + ".log";
+        if (path != file_path) {   // new day or new data folder
+            file.close();
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            file.open(path, std::ios::app);
+            file_path = path;
+            if (!file && !file_failed) {
+                file_failed = true;
+                lines.push_back({"", "cannot write the event log file " + path, Level::warn});
+            }
+            if (file) file_failed = false;
+        }
+        if (file) file << stamp << "  " << level << "  " << text << '\n' << std::flush;
+    }
     void add(std::vector<app::LogLine> more) {
         for (auto& l : more) {
+            to_file(l.level == Level::error ? "ERROR" : l.level == Level::warn ? "WARN " : l.level == Level::ok ? "OK   " : "INFO ",
+                    l.text);
             lines.push_back(std::move(l));
             if (lines.size() > 3000) lines.pop_front();
             scroll = true;
@@ -601,6 +636,13 @@ void build_selftest(SelfTest& t, App& a, app::AppContext*& ctx_ref, GLFWwindow* 
         if (t.frames == 4) t.shot("01_tdc.png");
         return t.frames > 6;
     });
+    step("the board's comparator changed behind the app's back (as after a power cycle)", [=, &a, &t] {
+        if (t.frames == 1) {
+            a.dev.tagger()->set_trigger_level(2, 0.2);
+            a.dev.tagger()->set_hysteresis(3, 3000);
+        }
+        return t.frames > 2;
+    });
     step("one panel of every type, tabbed, all started", [=, &a, &t] {
         if (t.frames == 1) {
             app::KeyValues kv;
@@ -660,7 +702,7 @@ void build_selftest(SelfTest& t, App& a, app::AppContext*& ctx_ref, GLFWwindow* 
         for (std::size_t i = 0; i < 5; ++i) t.expect(panel(i).running(), std::string(panel(i).title) + " running (" + panel(i).error() + ")");
         return true;
     });
-    step("live data in every panel", [=, &t] {
+    step("live data in every panel", [=, &a, &t] {
         if (t.elapsed() < 3.0) return false;
         auto& cr = panel(0);
         const double r4 = metric(cr, "rate4"), r1 = metric(cr, "rate1"), r2 = metric(cr, "rate2"), r3 = metric(cr, "rate3");
@@ -669,6 +711,13 @@ void build_selftest(SelfTest& t, App& a, app::AppContext*& ctx_ref, GLFWwindow* 
         t.expect(std::fabs(r4 - 1e6) < 2e4 && std::fabs(r1 - 1.003e5) < 6e3 && std::fabs(r2 - 8.03e4) < 5e3 &&
                      std::fabs(r3 - 5e4) < 4e3, buf);
         t.expect(metric(cr, "history") > 5, "countrate history samples");
+        {   // starting the measurements put the saved comparator values back (only the differing ones)
+            const auto& st = v().state->board;
+            const auto& ch = a.dev.channels();
+            t.expect(std::fabs(tdcctl::threshold_volts(st.dac_codes[1]) - ch.trigger_v[1]) < 1e-3, "trigger 2 restored at start");
+            t.expect(std::fabs(tdcctl::wiper_ohms(st.wiper(2)) - ch.hysteresis_ohm[2]) < 25, "hysteresis 3 restored at start");
+            t.expect(!v().comparator_differs, "board = saved values after the start");
+        }
         const double s4 = metric(cr, "rate1s4"), s1 = metric(cr, "rate1s1");
         std::snprintf(buf, sizeof buf, "countrate over the last second 1 MHz / 100 k: got %.0f / %.0f", s4, s1);
         t.expect(std::fabs(s4 - 1e6) < 3e4 && std::fabs(s1 - 1.003e5) < 1e4, buf);
@@ -1274,6 +1323,9 @@ int main(int argc, char** argv) {
         LogView log;
         SelfTest test;
         test.dir = !args.selftest.empty() ? args.selftest : args.snapshot;
+        log.dir = headless ? test.dir : a.data_dir + "/logs";
+        log.to_file("INFO ", "---- app started (pid " + std::to_string(getpid()) + (args.simulate ? ", simulated FPGA" : "") +
+                                 ") ----");
         app::AppContext* ctx_ptr = nullptr;
         if (!args.selftest.empty()) build_selftest(test, a, ctx_ptr, window);
         int snap_frames = 0;
@@ -1287,6 +1339,7 @@ int main(int argc, char** argv) {
             ui::g_pulse_width = v.connected && v.pulse_width;   // channel labels -1 / -2 for 3 / 4
             if (v.busy || any_running || headless) glfwPollEvents();
             else glfwWaitEventsTimeout(0.25);
+            if (!headless) log.dir = a.data_dir + "/logs";   // follows File > Choose the data folder
             log.add(device.take_log());
             app::AppContext ctx{device, v, a.data_dir};
             ctx_ptr = &ctx;
@@ -1514,6 +1567,8 @@ int main(int argc, char** argv) {
         }
         a.panels.clear();
         app::g_open_panel_with_file = nullptr;
+        log.add(device.take_log());
+        log.to_file("INFO ", "---- app closed ----");
         if (!args.selftest.empty()) {
             std::printf("Dantagger app selftest %s (%zu steps)\n", test.failures.empty() && test.at >= test.steps.size() ? "PASS" : "FAIL",
                         test.steps.size());

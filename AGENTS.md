@@ -17,6 +17,18 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 
 ## User instructions
 
+- 2026-12-08: "automatically [apply] saved comparator values to the board at
+  the start of a measurement, only if they differ from what's on the board".
+  Done: `Device::apply_saved_comparator_if_differs()` (synchronous, from
+  `Panel::start` before the engine starts; per channel, trigger > 0.5 mV or
+  hysteresis > 25 ohm off; logged). Replaces "it never changes them by
+  itself"; the connect-time prompt stays. Self-test step 4 + checks.
+
+- 2026-12-08: "make it write the event log to a file" (after the app lost the
+  board with no kernel USB event). Done: `LogView` in `app/main.cpp` appends
+  every line to `<data folder>/logs/dantagger-YYYY-MM-DD.log` (flushed per
+  line; start/close markers; the self-test writes to its own folder).
+
 - 2026-12-08: Countrate: "the main count/s number that is printed for each
   channel seems like it's averaged over a pretty long time period - can you
   make it just print the average over the last second". Done: the tile's big
@@ -468,3 +480,6 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   committed on `pulse-width-mode`, merged into `main` and pushed (user request).
 - 2026-12-08: Countrate tiles show the rate over the last second (user
   request); committed on `countrate-last-second`, merged into `main` and pushed.
+- 2026-12-08: Event log to a file and the saved comparator applied at a
+  measurement's start (user requests); committed on `event-log-comparator`,
+  merged into `main` and pushed.

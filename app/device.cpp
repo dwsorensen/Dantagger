@@ -297,7 +297,7 @@ void Device::do_connect() {
             log(Level::warn, "the board is not set up: use \"Set up the board\" (configures the GPX2 and calibrates the LVDS link)");
         if (v.comparator_differs)
             log(Level::warn, "the board's trigger levels / hysteresis differ from your saved ones (e.g. after a power cycle); "
-                             "nothing was changed: apply the saved values or keep the board's (Channels)");
+                             "nothing was changed yet: starting a measurement applies the saved values, or keep the board's (Channels)");
     } catch (const std::exception& e) {
         std::lock_guard<std::mutex> lock(mutex_);
         view_.connecting = false;
@@ -709,6 +709,38 @@ void Device::apply_saved_comparator() {
         }
         log(Level::ok, "saved trigger levels and hysteresis applied to the board");
     });
+}
+
+void Device::apply_saved_comparator_if_differs() {
+    auto t = tagger();
+    dt::TdcBackend* b = backend();
+    if (!t || !b) return;
+    ChannelSettings ch;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ch = channels_;
+    }
+    const auto st = b->last_status();   // kept current by every command's response
+    std::string done;
+    for (int c = 1; c <= dt::kNumChannels; ++c) {
+        const auto i = static_cast<std::size_t>(c - 1);
+        const double board_v = tdcctl::threshold_volts(st.board.dac_codes[i]);
+        const double board_ohm = tdcctl::wiper_ohms(st.board.wiper(c - 1));
+        char buf[96];
+        if (std::fabs(board_v - ch.trigger_v[i]) > 0.0005) {
+            t->set_trigger_level(c, ch.trigger_v[i]);
+            std::snprintf(buf, sizeof buf, "%strigger %d %.4f -> %.4f V", done.empty() ? "" : ", ", c, board_v, ch.trigger_v[i]);
+            done += buf;
+        }
+        if (std::fabs(board_ohm - ch.hysteresis_ohm[i]) > 25.0) {
+            const double applied = t->set_hysteresis(c, ch.hysteresis_ohm[i]);
+            std::snprintf(buf, sizeof buf, "%shysteresis %d %.0f -> %.0f ohm", done.empty() ? "" : ", ", c, board_ohm, applied);
+            done += buf;
+        }
+    }
+    if (done.empty()) return;
+    post_state();
+    log(Level::ok, "the board's comparator differed from the saved values; applied before the measurement: " + done);
 }
 
 void Device::adopt_board_comparator() {
