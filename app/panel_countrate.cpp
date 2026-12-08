@@ -1,6 +1,8 @@
-// Countrate panel (Swabian Countrate): the average rate of each channel over
-// the capture, counts / capture duration, plus a rate history sampled while
-// it runs.
+// Countrate panel (Swabian Countrate): the rate of each channel over the last
+// second (user, 2026-12-08: the whole-capture average reacted too slowly), the
+// whole-capture average (counts / capture duration) below it, plus a rate
+// history sampled while it runs.  CSV export and metrics keep the whole-capture
+// average; a file source shows its whole capture.
 //
 // Coincidence countrates (user, 2026-11-16): "Add coincidence countrate" adds
 // a tracker of the coincidences per second between chosen channels within a
@@ -132,8 +134,10 @@ protected:
             ImGui::PopFont();
         }
         ImGui::PushTextWrapPos(0);
-        ui::dim_text("Rate = counts / capture duration over the whole capture (Swabian Countrate.getData). The history "
-                     "below samples the rate between two looks at the data (about 10 per second).");
+        ui::dim_text("Big number = counts in the last second / time (the whole-capture average until a second has "
+                     "passed; a file shows its whole capture). \"avg\" = counts / capture duration over the whole capture "
+                     "(Swabian Countrate.getData), which the CSV export saves. The history below samples the rate "
+                     "between two looks at the data (about 10 per second).");
         ImGui::PopTextWrapPos();
 
         ImGui::Spacing();
@@ -183,6 +187,8 @@ protected:
     void cleared() override {
         history_.clear();
         have_prev_ = false;
+        snaps_.clear();
+        recent_.clear();
     }
 
     void pull(dt::Measurement& m) override {
@@ -191,6 +197,7 @@ protected:
         totals_ = cr.counts_total();
         series_ = make_series();
         const double t = static_cast<double>(cr.capture_duration) * 1e-12;
+        update_recent(t);
         if (!have_prev_ || t < prev_t_ || prev_totals_.size() != totals_.size()) {
             have_prev_ = true;
             prev_t_ = t;
@@ -240,8 +247,10 @@ protected:
                 ImGui::PopFont();
             }
             ImGui::PushFont(number_font);
-            const double r = rates_[static_cast<std::size_t>(se.pos)];
+            const double r = recent(se.pos);
             ImGui::TextUnformatted(std::isnan(r) ? "—" : ui::fmt_rate(r).c_str());
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(use_file ? "Average over the file's whole capture" : "Counts per second over the last second");
             ImGui::PopFont();
             ImGui::PushFont(ui::fonts.small);
             ui::dim_text("%s counts", ui::fmt_count(static_cast<std::uint64_t>(totals_[static_cast<std::size_t>(se.pos)])).c_str());
@@ -257,8 +266,12 @@ protected:
                 }
                 const double mean = k ? sum / k : 0;
                 const double sd = k > 1 ? std::sqrt(std::max(0.0, (sum2 - k * mean * mean) / (k - 1))) : 0;
-                ui::dim_text("now %s · spread %.2g %%", ui::fmt_rate(history_.back().rate[static_cast<std::size_t>(se.pos)]).c_str(),
+                const double avg = rates_[static_cast<std::size_t>(se.pos)];
+                ui::dim_text("avg %s · spread %.2g %%", std::isnan(avg) ? "—" : ui::fmt_rate(avg).c_str(),
                              mean > 0 ? 100 * sd / mean : 0.0);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("avg: counts / capture duration over the whole capture\n"
+                                      "spread: relative standard deviation of the sampled rates in the shown history");
             } else {
                 ui::dim_text(" ");
             }
@@ -282,7 +295,7 @@ protected:
         int shown = 0;
         for (const auto& se : series_)
             if (se.coinc < 0) {
-                const double r = rates_[static_cast<std::size_t>(se.pos)];
+                const double r = recent(se.pos);
                 sum += std::isnan(r) ? 0 : r;
                 ++shown;
             }
@@ -394,12 +407,14 @@ protected:
             const double counts = static_cast<double>(totals_[static_cast<std::size_t>(se.pos)]);
             if (se.coinc < 0) {
                 m["rate" + std::to_string(se.channel)] = rate;
+                m["rate1s" + std::to_string(se.channel)] = recent(se.pos);
                 m["counts" + std::to_string(se.channel)] = counts;
             } else {
                 const std::string k = std::to_string(se.coinc + 1);
                 m["coinc_rate" + k] = rate;
+                m["coinc_rate1s" + k] = recent(se.pos);
                 m["coinc_counts" + k] = counts;
-                m["coinc_accidental" + k] = accidental(se.coinc);
+                m["coinc_accidental" + k] = accidental(se.coinc, true);
                 m["coinc_channel" + k] = se.channel;
             }
         }
@@ -476,13 +491,41 @@ private:
         return out;
     }
 
-    // Accidental coincidences/s of coincidence i from its inputs' average rates (NaN before data).
-    double accidental(int i) const {
+    // Counts per second over the last second at position pos in the
+    // measurement: from the newest snapshot at least 1 s old; the whole-capture
+    // average before a second has passed, and for a file source.
+    void update_recent(double t) {
+        if (use_file || (!snaps_.empty() && (t < snaps_.back().t || snaps_.back().totals.size() != totals_.size()))) {
+            snaps_.clear();
+            recent_.clear();
+            if (use_file) return;
+        }
+        snaps_.push_back({t, totals_});
+        while (snaps_.size() > 1 && snaps_[1].t <= t - 1.0) snaps_.pop_front();   // keep one snapshot >= 1 s old
+        const Snap& old = snaps_.front();
+        if (t - old.t < 1.0) {
+            recent_.clear();
+            return;
+        }
+        recent_.assign(totals_.size(), 0.0);
+        for (std::size_t i = 0; i < totals_.size(); ++i)
+            recent_[i] = static_cast<double>(totals_[i] - old.totals[i]) / (t - old.t);
+    }
+    double recent(int pos) const {
+        const auto i = static_cast<std::size_t>(pos);
+        if (i < recent_.size()) return recent_[i];
+        return i < rates_.size() ? rates_[i] : std::nan("");
+    }
+
+    // Accidental coincidences/s of coincidence i from its inputs' rates over
+    // the last second, as shown on the tiles, or (whole) their whole-capture
+    // averages, as the CSV export and metrics give them (NaN before data).
+    double accidental(int i, bool whole = false) const {
         if (i < 0 || static_cast<std::size_t>(i) >= coinc_.size() || rates_.size() < static_cast<std::size_t>(dt::kNumChannels))
             return std::nan("");
         std::vector<double> r;
         for (int c : mask_channels(coinc_[static_cast<std::size_t>(i)].mask)) {
-            const double x = rates_[static_cast<std::size_t>(c - 1)];
+            const double x = whole ? rates_[static_cast<std::size_t>(c - 1)] : recent(c - 1);
             if (std::isnan(x)) return std::nan("");
             r.push_back(x);
         }
@@ -518,7 +561,7 @@ private:
             const auto& spec = coinc_[static_cast<std::size_t>(se.coinc)];
             out << "# coincidence " << se.coinc + 1 << ": channels " << coinc_channels_text(spec.mask) << ", window "
                 << std::llround(spec.window_ps) << " ps (a tag on one channel with a tag on every other less than the "
-                << "window before it, Swabian Coincidence); accidental estimate " << accidental(se.coinc) << " /s\n";
+                << "window before it, Swabian Coincidence); accidental estimate " << accidental(se.coinc, true) << " /s\n";
         }
         out << "# history: rate between consecutive samples\ncapture_s";
         for (const auto& se : series_) {
@@ -542,6 +585,12 @@ private:
     std::vector<double> rates_;
     std::vector<std::int64_t> totals_;
     std::deque<Sample> history_;
+    struct Snap {
+        double t{0};
+        std::vector<std::int64_t> totals;
+    };
+    std::deque<Snap> snaps_;      // (capture s, totals) of the last ~1 s of pulls
+    std::vector<double> recent_;  // rate over the last second by position; empty before 1 s
     bool have_prev_{false};
     double prev_t_{0};
     std::vector<std::int64_t> prev_totals_;
