@@ -669,6 +669,9 @@ void build_selftest(SelfTest& t, App& a, app::AppContext*& ctx_ref, GLFWwindow* 
         t.expect(std::fabs(r4 - 1e6) < 2e4 && std::fabs(r1 - 1.003e5) < 6e3 && std::fabs(r2 - 8.03e4) < 5e3 &&
                      std::fabs(r3 - 5e4) < 4e3, buf);
         t.expect(metric(cr, "history") > 5, "countrate history samples");
+        const double s4 = metric(cr, "rate1s4"), s1 = metric(cr, "rate1s1");
+        std::snprintf(buf, sizeof buf, "countrate over the last second 1 MHz / 100 k: got %.0f / %.0f", s4, s1);
+        t.expect(std::fabs(s4 - 1e6) < 3e4 && std::fabs(s1 - 1.003e5) < 1e4, buf);
         t.expect(metric(panel(1), "filled") > 50 && std::fabs(metric(panel(1), "mean4") - 1e4) < 400, "counter: 10 ms bins of the 1 MHz laser");
         std::snprintf(buf, sizeof buf, "histogram peak at 31.55 ns: %.0f ps", metric(panel(2), "peak_ps"));
         t.expect(std::fabs(metric(panel(2), "peak_ps") - 31550) < 40, buf);

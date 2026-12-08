@@ -17,6 +17,16 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 
 ## User instructions
 
+- 2026-12-08: Countrate: "the main count/s number that is printed for each
+  channel seems like it's averaged over a pretty long time period - can you
+  make it just print the average over the last second". Done: the tile's big
+  number is counts over the last second (from snapshots of the totals at
+  each pull, ~10/s; the whole-capture average before 1 s and for a file
+  source); "avg" under it is the whole-capture average, which CSV export and
+  the metrics (`rateN`, plus new `rate1sN`) keep. Self-test checks `rate1s`.
+  Repo moved `~/Desktop/Dantagger` -> `~/git/Dantagger` the same day (absolute
+  `-Wl,-rpath` to `third_party/ftd3xx`: rebuild after a move).
+
 - 2026-12-03: "When a measurement is closed I want the app to forget about
   it entirely" and "instead of entering a resistance value for hysteresis
   have a slider that shows the calculated hysteresis in mV". Done (on branch
@@ -42,7 +52,7 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 
 - 2026-11-16: GitHub remote `origin` = `git@github.com:dwsorensen/Dantagger.git`
   (**public** repository; SSH key `~/.ssh/id_ed25519` is the user's
-  account). Default branch renamed `master` -> `main`. Push only when asked.
+  account; on the lab PC, where FIPS mode refuses Ed25519, `~/.ssh/id_rsa`, added 2026-12-08). Default branch renamed `master` -> `main`. Push only when asked.
 
 - 2026-11-05: "Please switch to the new version ~/dws/Dantagger and remove
   the old one in SDE". Done: the SDE venv's switch was reinstalled from
@@ -456,3 +466,5 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   scan page. Self-test steps 31-32 (33 steps PASS).
 - 2026-12-07: Pulse-width mode, closing forgets and the hysteresis slider
   committed on `pulse-width-mode`, merged into `main` and pushed (user request).
+- 2026-12-08: Countrate tiles show the rate over the last second (user
+  request); committed on `countrate-last-second`, merged into `main` and pushed.
