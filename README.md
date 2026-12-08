@@ -89,7 +89,9 @@ resumes (the FPGA takes no comparator commands while it streams); the
 measurements keep their data, and their capture time excludes the gap. If the
 board's comparator differs from the saved values when the app connects (e.g.
 after a power cycle) the app says so and offers *Apply the saved values* or
-*Keep the board's values*; it never changes them by itself. Input delays use
+*Keep the board's values*. Starting a measurement applies the saved trigger
+level and hysteresis of every channel whose board value differs (and only
+those) before it takes data, and says so in the event log. Input delays use
 the Swabian `setInputDelay` convention (added to every tag of the channel,
 exactly, in software).
 
@@ -175,6 +177,10 @@ count, LEDs, board status) and **Countrate vs trigger**.
 The data folder is `data/` in this repository when the app runs from
 `build/app/` (else `~/Dantagger-data`); File > Choose the data folder
 changes it, `--data DIR` or `DANTAGGER_DATA` too.
+
+The event log (bottom of the window) is also appended to
+`<data folder>/logs/dantagger-YYYY-MM-DD.log`, one file per day, with the
+date, time and level of each line and markers where the app started and closed.
 
 ## The Python library
 

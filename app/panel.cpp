@@ -150,6 +150,7 @@ void Panel::start(AppContext& ctx, bool clear) {
             cleared();
             tagger_->engine().start({m_.get()}, duration, true);
         } else {
+            ctx.dev.apply_saved_comparator_if_differs();   // the saved comparator values, when the board's differ
             if (!m_ || file_backend_ || tagger_ != ctx.dev.tagger() || tagger_->closed() || edited_differs())
                 replace_measurement(ctx);
             else if (clear)
