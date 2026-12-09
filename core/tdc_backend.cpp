@@ -243,6 +243,12 @@ std::string describe_capture(const tdcctl::Response& st) {
 // ---------------------------------------------------------------------------
 // Open / close
 // ---------------------------------------------------------------------------
+std::vector<std::string> TdcBackend::list_serials() {
+    std::vector<std::string> out;
+    for (const auto& d : au2ft601::d3xx::enumerate_devices()) out.push_back(d.serial);
+    return out;
+}
+
 void TdcBackend::simulate_unplug() { shared_fake().reset(); }
 
 tdcctl::FakeFpga& TdcBackend::simulated_fpga() {

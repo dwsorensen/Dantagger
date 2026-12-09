@@ -1,0 +1,12 @@
+# The Dantagger Python package: a thin wrapper over the Dantagger C++ library.
+# Install the library first (python3 build.py --install in the repository),
+# then into the venv you want:
+#
+#     /path/to/venv/bin/pip install /path/to/Dantagger/python
+#
+# setup.py finds the library through dantagger.pc (DANTAGGER_PREFIX, else
+# ~/.local, /usr/local, /usr).  Offline: add --no-build-isolation (the venv
+# then needs setuptools).
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"

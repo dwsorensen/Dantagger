@@ -98,6 +98,9 @@ $T gpx-config $F
 
 ## B. The Dantagger app
 
+(Since 2026-12-09 the app is the Dantagger-App repository: `build/app/dantagger`
+below is in its tree, or `dantagger` once installed.)
+
 **B1. Start it.**
 
 ```sh

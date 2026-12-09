@@ -1,220 +1,91 @@
 # Dantagger
 
-Software for the TDC board (Alchitry Au V2 + Ft+ FT601 + comparator board +
-TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`, releases 1 and 2).
-One package with three faces over one C++ core:
+The library for the TDC board (Alchitry Au V2 + Ft+ FT601 + comparator board
++ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`): it talks to the
+board, decodes its records into time tags and runs the measurements on them.
 
-- **The Dantagger app** (`build/app/dantagger`): every measurement type as a
-  panel; any number running at once on the live stream or on saved tag
-  files; panels as tabs, side by side, or in their own windows.
-- **The Python library** (`python/Dantagger`): the Swabian-compatible
-  `TimeTagger` replacement the SDE scripts use. Same API as
-  `SDE/Dantagger`.
-- **`tdcctl`** (`build/tdcctl`): the board's command-line tool from
-  TDC_Firmware, unchanged.
+- **The C++ library** (`libdantagger.so`, version in `core/version.hpp`): the
+  board backend (every firmware release), the record decoder, the
+  measurements, saved tag streams, the simulated FPGA.
+- **The Python library** (`python/`, package `Dantagger`): a thin pybind11
+  wrapper over the C++ library with the Swabian-compatible `TimeTagger` API
+  the SDE scripts use.
+- **`tdcctl`**: the board's command-line tool from TDC_Firmware, unchanged.
+
+The **Dantagger app** is its own repository,
+[Dantagger-App](https://github.com/dwsorensen/Dantagger-App) (until
+2026-12-09 it was `app/` here): install this library, then the app.
 
 ```
 FT601 (D3XX) ─ host/  tdcctl library: transport, protocol, session, calibration, simulated FPGA
-            └─ core/  TdcBackend (both releases) → RecordDecoder → Merger → Engine → measurements
+            └─ core/  TdcBackend (all releases) → RecordDecoder → Merger → Engine → measurements
                       Countrate · Counter · Histogram · Correlation · HistogramND · TimeTagStream · PulseWidth
                       virtual channels: Coincidence (channels 5-31, counted by any measurement)
                       pulse-width mode: both edges of inputs 1, 2 (falling = channels -1, -2)
                       FileBackend (saved tag streams) · StreamRecorder (raw record files)
-     ├─ python/Dantagger   pybind11 module + the Swabian-style API
-     └─ app/               Dear ImGui (docking) + ImPlot app, links the core directly
+                      RateMonitor (rate bar tap) · SimSignals (the simulated board's signals)
+     = libdantagger.so + include/dantagger, include/tdcctl, include/au2ft601 + dantagger.pc
+         ├─ python/       pybind11 module + the Swabian-style API (pip install into any venv)
+         └─ Dantagger-App the measurement app (separate repository)
 ```
 
-## Build
+## Install
 
-CMake is not installed on the lab PC; `build.py` drives g++. Run it with the
-Python the module is for (the SDE venv's 3.12):
+The C++ library (CMake is not used; `build.py` drives g++), into `~/.local`
+by default:
+
+```sh
+python3 build.py --install                 # lib/libdantagger.so (+ FTDI's libftd3xx.so beside it),
+                                           # include/{dantagger,tdcctl,au2ft601}, lib/pkgconfig/dantagger.pc, bin/tdcctl
+python3 build.py --install --prefix DIR    # elsewhere
+python3 build.py --uninstall [--prefix DIR]
+```
+
+C++ programs: `#include "dantagger/tagger.hpp"` etc., and the flags from
+`lib/pkgconfig/dantagger.pc` (`-I PREFIX/include -L PREFIX/lib -ldantagger
+-Wl,-rpath,PREFIX/lib`). The shared library's soname is
+`libdantagger.so.MAJOR.MINOR`: C++ has no stable binary interface, so a
+program built against another minor version does not load it (rebuild the
+program). `dt::version()` is the loaded library's version, `DANTAGGER_VERSION`
+the headers'.
+
+The Python package is installed separately, into the venv you choose, after
+the C++ library (`build.py --install` installs no Python):
+
+```sh
+/path/to/venv/bin/pip install /path/to/Dantagger/python                  # library in ~/.local (or /usr/local, /usr)
+DANTAGGER_PREFIX=DIR /path/to/venv/bin/pip install /path/to/Dantagger/python
+/path/to/venv/bin/pip install -e /path/to/Dantagger/python               # editable: Python edits apply at once
+```
+
+pip builds the module for that venv's Python and links it to the installed
+`libdantagger.so` (nothing else to set at run time). It needs g++ and the
+Python headers; pybind11 is the copy in `third_party/`. Offline, add
+`--no-build-isolation` (the venv then needs `setuptools`). numpy is the only
+Python dependency. After updating the C++ library, reinstall the package.
+
+## Build and test (development)
 
 ```sh
 PY=/home/qittlab/dws/SDE/.venv/bin/python
-$PY build.py               # Python module + tdcctl
-$PY build.py --app         # + the app (build/app/dantagger, portable copy in build/app/dist/)
-$PY build.py --tests       # + C++ tests (host library 166 checks, core 4.49 M checks)
+$PY build.py               # build/lib/libdantagger.so, build/tdcctl, build/usb_bench
+$PY build.py --python      # + the module in place (python/Dantagger), for the Python running build.py
+$PY build.py --tests       # + C++ tests (host library, core 4.49 M checks)
 $PY build.py --asan        # the C++ tests under AddressSanitizer + UBSan
 $PY build.py --bench       # + build/bench
-$PY -m pytest tests        # Python tests (45; bit-exact against the Swabian library where installed)
-build/app/dantagger --selftest /tmp/dt-selftest   # the app against the simulated FPGA (31 steps, screenshots)
+$PY -m pytest tests        # Python tests on the in-place module (bit-exact against the Swabian library where installed)
+DANTAGGER_TEST_INSTALLED=1 /path/to/venv/bin/python -m pytest tests   # the package pip installed in that venv
 ```
 
-The app needs, to build: `libgl-dev libx11-dev libxrandr-dev libxinerama-dev
-libxcursor-dev libxi-dev`. At run time only a desktop with an OpenGL driver
-(X11 or XWayland). Another Linux computer: copy `build/app/dist/` (the binary
-and `libftd3xx.so`); the FT601 needs the same udev rule as here; the file
-dialogs use `zenity`. The core is compiled for x86-64-v3 (AVX2).
-
-## The app
-
-```sh
-build/app/dantagger              # the board
-build/app/dantagger --simulate   # a simulated board: 1 MHz laser on ch 4, detectors on 1 and 2 (31.55 / 31.75 ns), Poisson on 3
-```
-
-**Icon.** `icon.png` in the repository root is the app's icon: every app
-build embeds it (no file is needed next to the binary), and the window class
-is `Dantagger` (for a desktop launcher's `StartupWMClass`).
-
-**Board.** Connecting changes nothing on the board. The sidebar and the
-*TDC-GPX2 & LVDS* page show the firmware release and the capture format
-(e.g. *Release 2 (design 0x54440002) · 24 + 18-bit frames (42 bits), DDR at
-LCLKIN 250 MHz: at most 11.90 M events/s per channel*). If the board is not
-configured and calibrated (after a power cycle), **Set up the board** does
-what the Python library does on its first open: GPX2 configuration with the
-frame policy, LVDS calibration, recorded in the same state file, so scripts
-started later skip their setup. The manual GPX2 configuration, link test,
-phase and LCLKIN controls of the TDC Control app are on the same page.
-
-**Frame policy.** Release 2: a 24-bit reference index and 18 stop bits (1 ps
-LSB), DDR: 11.9 M events/s per channel at 250 MHz, and a 2.1 s index wrap,
-so times unwrap safely at any count rate. Release 1: SDR, 24 + 20 bits.
-Python uses the same (`DANTAGGER_FRAME=REF,STOP` or `frame=` overrides it
-there). The setup calibrates at the LCLKIN rate and data rate (SDR/DDR) of
-the last successful calibration: a fallback chosen once on the TDC page (if
-250 MHz DDR does not work on the board) stays in use, also after power
-cycles and in Python. Each release has its own calibration state file
-(`~/.local/state/dantagger/<serial>.json` for release 1, as SDE/Dantagger;
-`<serial>.release2.json`), so switching releases loses neither.
-
-**Channels (shared, persistent).** Trigger level, hysteresis, input delay and
-dead time per channel are shared by every measurement and saved for the next
-session (`~/.config/dantagger/channels.ini`). Hysteresis is a slider labelled
-with the TLV3901's typical hysteresis in mV (rough, interpolated from the
-datasheet); it sets the HYS rheostat (75 … 5075 Ω, log scale, snapped to the
-257 steps; more mV = less resistance) and is applied when you let go. They can be changed while
-measurements run: the board's run stops, the change is applied and streaming
-resumes (the FPGA takes no comparator commands while it streams); the
-measurements keep their data, and their capture time excludes the gap. If the
-board's comparator differs from the saved values when the app connects (e.g.
-after a power cycle) the app says so and offers *Apply the saved values* or
-*Keep the board's values*. Starting a measurement applies the saved trigger
-level and hysteresis of every channel whose board value differs (and only
-those) before it takes data, and says so in the event log. Input delays use
-the Swabian `setInputDelay` convention (added to every tag of the channel,
-exactly, in software).
-
-**Pulse-width mode** (TDC-GPX2 & LVDS page, *Firmware and board setup*):
-the GPX2 times inputs 1 and 2 on both edges. Rising edges stay channels 1
-and 2; falling edges become channels **-1** and **-2** (everywhere in the
-app: pickers, channel table, rate bar, plots); inputs 3 and 4 are off (their
-GPX2 channels time the falling edges). *longest pulse* (default 1 ms) is how
-long tags are held back for a rising edge the GPX2 has not sent yet (it
-sends one only together with its falling edge); a longer pulse is reported
-in the log and its times are moved. Stop the measurements before switching.
-Then use a **Pulse width** panel (below). No firmware change is involved
-(the FPGA already accepts the configuration); see *Pulse widths* under the
-Python library for what the numbers mean.
-
-**Measurement panels.** *+ New measurement* (sidebar or the Measurements
-menu): Countrate, Counter, Histogram, Correlation, 2D Histogram
-(HistogramND), TimeTagStream, Pulse width. These are the C++ classes of the Python
-library, so their numbers are the library's (bit-exact against Swabian).
-Every panel has:
-
-- **Source**: the live stream, or a saved tag file (read as fast as the
-  computer can).
-- **Start** (clears), **Continue** (keeps adding up), **Stop**, **Clear**;
-  **Run for** *X* s of tag time (Swabian `startFor`), 0 = until Stop.
-- **save raw tags** (off by default): while it runs, the unprocessed record
-  stream (all channels, markers included) goes to the data folder as
-  `NAME_YYYYmmdd_HHMMSS.bin` + `.bin.json`. The Python library never saves
-  tags; only the app does, and only when asked.
-- Settings (applied on Start, or *Apply* while running, which clears), the
-  shared channel table, and the view:
-  - **Countrate**: rate tiles (the rate over the last second only), rate
-    history plot, CSV (counts / capture, Swabian). **Add coincidence countrate** (up to 8): the
-    coincidences per second of the chosen channels (two or more) within a
-    window, as a tile (with the accidental rate the inputs' rates imply,
-    `Σᵢ Rᵢ ∏ⱼ≠ᵢ (1 − e^(−Rⱼ·W))`) and a line in the history plot, on its own
-    right-hand axis by default (*coincidence axis*). A coincidence is a tag on
-    one of the channels while every other one had a tag less than the window
-    before it (Swabian `Coincidence`, below). Its channels need not be shown;
-    the input delays apply first. Each is a virtual channel of the board
-    (27 at a time over all panels); a warning says when one counts nothing
-    although its channels count (window too narrow for their offset).
-  - **Counter**: rolling trace per channel, counts or rate, statistics per
-    channel (last, mean, std, min, max, var/mean — 1 for Poisson), hover
-    readout, CSV.
-  - **Histogram** and **Correlation**: the TDC Control app's histogram plot:
-    units, log y, auto-fit / zoom, hover readout, display merging, totals and
-    warnings, live Gaussian fit (tallest peak or envelope of a comb) with
-    errors and χ²/dof, CSV with the fit. Correlation also normalised (g2).
-  - **2D Histogram**: the TDC Control app's 2D page: heatmap, log colour,
-    colour maps, hover readout, display merging, starts / stops / pairs /
-    outside / abandoned, the 1D projection at any angle (slider, arrows,
-    keys) with its own CSV. Drag a rectangle on the map (auto-fit on) to
-    measure that region again with the same bin counts: new bin widths (at
-    least 1 ps) and the STOP channels' input delays (shared, so other panels
-    on those channels move too); the axes stay 0 to max. Back / Reset zoom.
-  - **TimeTagStream**: *Start streaming* writes the raw stream of the chosen
-    channels for *Stream for* seconds of FPGA time (or until Stop), with the
-    channel table open for trigger and hysteresis; shows the recording, the
-    tags per channel, the newest tags, and the session's recordings with
-    *open in a new Countrate / Counter / Histogram / Correlation / 2D
-    Histogram* buttons. With a saved file as source it inspects that file.
-  - **Pulse width**: rising and falling channel (default 1 and -1), the
-    exact mean width (full precision, ± its standard error), the spread
-    (standard deviation of every pulse), count, rate, min, max, unpaired /
-    replaced edges, and the histogram plot of the Histogram panel (fit, CSV).
-- **Windows.** Every panel and setup page is a dockable window: drag a tab to
-  dock it elsewhere, split, or pull it out into its own OS window. Presets
-  (sidebar, Layout menu): **Tabs**, **Grid** (measurements side by side),
-  **Windows** (each measurement in its own window). Right-click a measurement
-  in the sidebar: show, own window / dock back, rename, duplicate, close.
-  Panels, their settings and the layout are restored at the next start
-  (`~/.config/dantagger/session.ini`, `imgui.ini`; `--reset-layout`).
-  **Closing a measurement forgets it entirely**: it is stopped, removed from
-  the session file at once (not only at a clean exit), its window layout is
-  cleared, and the next new panel reuses its number with no state carried
-  over. Raw tag files it saved in the data folder are kept.
-
-Also from the TDC Control app: the **rate bar** (live rate per channel and
-FPGA drops, whatever is running), **Comparator** (shared channel table, 1 s
-count, LEDs, board status) and **Countrate vs trigger**.
-
-The data folder is `data/` in this repository when the app runs from
-`build/app/` (else `~/Dantagger-data`); File > Choose the data folder
-changes it, `--data DIR` or `DANTAGGER_DATA` too.
-
-The event log (bottom of the window) is also appended to
-`<data folder>/logs/dantagger-YYYY-MM-DD.log`, one file per day, with the
-date, time and level of each line and markers where the app started and closed.
-
-When the board stops answering, the message says what reached the PC while
-the app waited, which tells the likely cause:
-
-- **"nothing at all arrived from the board"**: the USB link or the FT601 is
-  not passing data (or the FPGA is not running the TDC image). The FPGA's
-  reset button does not reset the FT601; unplug and replug the Ft+ USB cable.
-- **"N DATA frames of run ... arrived"**: the FPGA is still streaming and has
-  not acted on the command.
-- **"responses to other commands arrived"**: answers are late or out of step.
-
-A failed run is reported with its own failure first ("streaming from the TDC
-board failed (after X s, N DATA frames): ..."), then what happened to the STOP
-sent afterwards and to switching LCLKIN off. On connect, the log also notes
-what the board reported: fault bits (e.g. "USB link was lost since the FPGA
-reset"), and frames or bytes left over from a run that was still streaming.
-
-TDC firmware release 4 (design 0x54440004) adds a **link-stall record**: the
-FPGA notes every time a frame waited 0.5 s or more while the FT601 refused
-data, and keeps the last one's details through unplugging the Ft+ cable and
-the reset button (not through a power cycle). On connect the log then says,
-for example, "on connect: the FPGA recorded 1 USB link stall since it was
-configured ... The last lasted 212 s and never ended ...; a DATA frame was
-waiting, 412 of its 1024 words already taken by the FT601; during a run, 5120
-DATA frames into it; the PC had sent data the FPGA could not read".
-`tdcctl status` prints the same as `link stalls:`. While a stall lasts, the
-board's LED7 blinks opposite LED0 (the stall display, TDC_Firmware
-`PROTOCOL.md` §5). Releases 1-3 have no record and work as before.
+`build/` is also usable uninstalled: `build/lib/pkgconfig/dantagger.pc`
+points at `build/lib` and `build/include` (links into the tree), e.g. for
+`DANTAGGER_PREFIX=build` or the app's `build.py --dantagger
+.../Dantagger/build`. The core is compiled for x86-64-v3 (AVX2).
 
 ## The Python library
 
 ```python
-import sys; sys.path.insert(0, "/home/qittlab/dws/Dantagger/python")   # or PYTHONPATH
-import Dantagger as TimeTagger
+import Dantagger as TimeTagger              # pip installed (see Install), or PYTHONPATH=<repo>/python after build.py --python
 
 tagger = TimeTagger.createTimeTagger()      # first open after power-up: configure + calibrate (~1-2 s)
 tagger.setTriggerLevel(1, 0.05)
@@ -355,21 +226,20 @@ clock drift and latency jitter, drops, fallback calibrations), the app's
 self-test, and the measurements bit-exact against the Swabian library.
 
 **Release 2 bring-up: `docs/HARDWARE_TEST_R2.md`.** For a quick look at a
-board: `build/app/dantagger --snapshot DIR` (connects: STOP, STATUS, LCLKIN
-off if on; screenshots of the Comparator and TDC pages).
+board: the app's `dantagger --snapshot DIR` (Dantagger-App; connects: STOP,
+STATUS, LCLKIN off if on; screenshots of the Comparator and TDC pages).
 
 ## Files
 
 | Path | What |
 |---|---|
-| `build.py` | the build (see above) |
+| `build.py` | the build and install (see above) |
 | `host/` | TDC_Firmware's host library and `tdcctl` (copied; changes in `docs/PROVENANCE.md`) and its tests |
-| `core/` | the Dantagger core: `tdc_backend` (board, both releases, frame policy, taps), `record_decoder`, `merger`, `engine`, `measurements`, `tagger`, `file_backend`, `recorder`, `sim_backend`, `python/module.cpp` |
-| `python/Dantagger/` | the Python package (`_dantagger*.so` is built into it) |
-| `app/` | the app: `main.cpp` (window, docking, sidebar, rate bar, layouts, self-test), `device` (board worker, shared channel settings, scan, pulse-width mode), `panel` (panel base, channel table), `panel_*.cpp` (the seven types; Pulse width is in `panel_hist1d.cpp`), `pages` (setup pages), `ui_common`, `rate_monitor`, `config` |
+| `core/` | the C++ library (installed as `include/dantagger`): `tdc_backend` (board, all releases, frame policy, taps), `record_decoder`, `merger`, `engine`, `measurements`, `tagger`, `file_backend`, `recorder`, `sim_backend`, `sim_signals`, `rate_monitor`, `virtual_channels`, `version` |
+| `python/` | the Python package: `Dantagger/` (the Swabian-style API), `src/module.cpp` (pybind11 bindings), `setup.py` + `pyproject.toml` (pip) |
 | `tests/` | Python tests, `tests/cpp/test_core.cpp`, the Swabian oracle |
 | `bench/` | benchmarks |
 | `switch/`, `tools/` | the `import TimeTagger` switch and its installer; the Swabian usage scanner; `usb_bench.cpp` |
-| `third_party/` | FTDI D3XX 1.1.8, pybind11 3.1.0, Dear ImGui 1.90.9-docking, ImPlot 0.16, GLFW 3.4, portable-file-dialogs 0.1.0 |
+| `third_party/` | FTDI D3XX 1.1.8 (`libftd3xx.so` is installed beside the library), pybind11 3.1.0 |
 | `docs/` | `HARDWARE_TEST_R2.md` (release 2 bring-up), `PROTOCOL.md` (firmware), provenance, the SDE Dantagger plan and API scan |
-| `data/` | saved tag streams and exports (not in git) |
+| `data/` | saved tag streams and exports of the app, when it ran from here (not in git; the app keeps using it if it was chosen as its data folder) |

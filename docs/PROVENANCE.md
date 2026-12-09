@@ -11,6 +11,13 @@ original file is in `docs/copied_sha256.txt` (taken before any change).
 - `../SDE/Dantagger` (no commits of its own; the SDE repository does not
   track it). Its provenance file is `docs/PROVENANCE_Dantagger.md`.
 
+**2026-12-09:** the app (`app/`), `icon.png` and the app's third-party code
+(Dear ImGui, ImPlot, GLFW, portable-file-dialogs) moved to the Dantagger-App
+repository with their history; their rows below are the record of where they
+came from. `app/rate_monitor.*` became `core/rate_monitor.*` and the app's
+simulated signals `core/sim_signals.hpp` (namespace `dt`, unchanged
+otherwise).
+
 ## From TDC_Firmware
 
 | Here | Source | Changes |
