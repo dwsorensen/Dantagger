@@ -14,7 +14,7 @@ import textwrap
 
 import pytest
 
-from tests.conftest import ROOT, SDE
+from tests.conftest import INSTALLED, ROOT, SDE
 
 
 def run_flow(code, env_extra=None):
@@ -33,6 +33,7 @@ def run_flow(code, env_extra=None):
     return r.stdout, r.stderr
 
 
+@pytest.mark.skipif(INSTALLED, reason="runs SDE's stack through the repository's switch and python/ folder")
 def test_datautilities_wrappers():
     out, err = run_flow("""
         import datautilities as du

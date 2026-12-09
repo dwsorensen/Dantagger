@@ -202,6 +202,8 @@ public:
     void add_tap(const std::shared_ptr<RecordTap>& tap);
     void remove_tap(const RecordTap* tap);
 
+    // The serials of the FT601 boards attached (D3XX; empty if none).
+    static std::vector<std::string> list_serials();
     // simulate_fpga only: forget the simulated board (as if unplugged).
     static void simulate_unplug();
     // simulate_fpga only: test controls of the shared simulated FPGA.

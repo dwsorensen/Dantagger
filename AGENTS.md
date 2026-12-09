@@ -1,22 +1,46 @@
-# Dantagger (unified): agent instructions and project record
+# Dantagger (library): agent instructions and project record
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
 
 ## What this is
 
-One package for the TDC board (Alchitry Au V2 + Ft+ FT601 + comparator board +
-TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
+The library for the TDC board (Alchitry Au V2 + Ft+ FT601 + comparator board +
+TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`): a C++ library
+(`libdantagger.so`: board backend, decoder, measurements; installed with
+headers and `dantagger.pc` by `build.py --install`) and a thin Python
+wrapper (`python/`, pip installed into a venv of the user's choice). It
+unified, on 2026-10-22:
 
 - `../FPGA/TDC_Firmware/host`: the C++ board library (`tdcctl`, `au2ft601`)
   and the ImGui "TDC Control" app;
 - `../SDE/Dantagger`: the Swabian-compatible Python library over a fast C++
   measurement core.
 
+**Since 2026-12-09 the app is its own repository, Dantagger-App**
+(`../Dantagger-App`, `github.com/dwsorensen/Dantagger-App`), built against
+the installed library; its AGENTS.md carries the app's instructions and
+decisions. The app-related entries below are kept as this repository's
+record; for app work read Dantagger-App's AGENTS.md.
+
 ## User instructions
 
+- 2026-12-09: **Library split.** "turn Dantagger into just a library for
+  talking to the board and doing measurements ... a C++ library ... a python
+  library, which will be a thin-as-possible wrapper around the C++ library
+  ... move the app into a separate repo, Dantagger_App ... a light-as-possible
+  wrapper for the library - I install the Dantagger library, then
+  Dantagger_App". Answers: (1) **`tagger-server` is not the future**: start
+  from `main` (the branch stays on the remote, unmerged); (2) an install step
+  for the C++ library (shared library, headers, `dantagger.pc`, default
+  prefix `~/.local`), but **the Python package is not installed into the SDE
+  venv by default**: it goes into whatever venv is chosen at install time,
+  and **the app must not need Python**; (3) version checks between app and
+  library; (4) the app repository is **public** (`dwsorensen/Dantagger-App`,
+  created by the user), (5) with the app's git history. Done on branch
+  `library-split` (see Decisions, "Library split"); Dantagger-App pushed.
 - 2026-12-08: Countrate: "I only want the channels to show the largest text
   which is the current countrate. Remove the cumulative count total and also
   the avg / spread metrics. Push to remote and rebuild". Done: a tile shows
@@ -363,7 +387,33 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   reachable; applied on release only (each change is an I²C write and pauses
   runs). Ω shown beside it. Python and `tdcctl` still take ohms.
 
-## Status (2026-12-03)
+- **Library split (2026-12-09).** `build.py` builds `build/lib/libdantagger.so.0.1.0`
+  (soname `libdantagger.so.MAJOR.MINOR`: no stable C++ ABI, minor versions
+  do not mix; run path `$ORIGIN`, FTDI's `libftd3xx.so` (soname without a
+  version) copied beside it), `build/include/{dantagger,tdcctl,au2ft601}`
+  (links into the tree) and `build/lib/pkgconfig/dantagger.pc` (the tree
+  usable uninstalled). `--install [--prefix]` copies the library, the
+  public headers (`core/*.hpp` as `include/dantagger/`, `host/include/*`),
+  the `.pc` and `tdcctl` (linked to the library, run path
+  `$ORIGIN/lib:$ORIGIN/../lib`), with a manifest for `--uninstall`; it
+  installs nothing Python. Version: `core/version.hpp` (macros = headers,
+  `dt::version()` = the loaded library; `build.py` reads the macros).
+  Python: `python/setup.py` + `pyproject.toml`; the venv's pip compiles
+  `python/src/module.cpp` (moved from `core/python/`) against the installed
+  library found through `dantagger.pc` (`DANTAGGER_PREFIX`, else
+  `~/.local`, `/usr/local`, `/usr`; pkg-config itself is not installed, the
+  file is parsed), run path = the library's folder; pybind11 from
+  `third_party/`; package version = the library's. `build.py --python` still
+  builds the module in place for the running interpreter (tests; linked to
+  `build/lib`). `_dantagger.version()` / `compiled_with`. The module no
+  longer includes the private `host/src/d3xx_common.hpp`
+  (`TdcBackend::list_serials()`; `host/` unchanged). Moved in from the app:
+  `RateMonitor` (`core/rate_monitor.*`, namespace `dt`) and the simulated
+  board signals (`core/sim_signals.hpp`, `dt::use_simulated_signals`).
+  Tests: `DANTAGGER_TEST_INSTALLED=1` makes pytest use the installed
+  package (the switch/SDE-stack test is skipped then).
+
+## Status (2026-12-09)
 
 | Part | State |
 |---|---|
@@ -373,13 +423,14 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 | Core C++ tests | 4,493,997 checks PASS 2026-12-03 (also ASan/UBSan; every normal-mode hardware case also checks that no tag arrives late): pulse-width mode (above), coincidence virtual channels (chunking invariance, run gap and overflow resets, numbering), release-3 (compact and 64-bit), release-2 and release-1 policy frames on the simulated FPGA, windows across run gaps, recorder -> file backend round trip (from run start, joined mid-run, time limit) |
 | Python tests | 44 of 45 PASS 2026-12-03, bit-exact against Swabian (oracle), coincidences and pulse width included. `test_api_coverage` FAILS since SDE added `tomography_hist_autotune_new.py` (2026-11-23), which calls `tagger.sync()`: Dantagger has no `sync` (unrelated to pulse width; not addressed) |
 | Benchmarks | as SDE/Dantagger within noise: end to end tomography set 55-59 M tags/s, HistogramND 360-372, decoder 85-99 M records/s (noisy). 2026-11-16 against `main` side by side: equal within noise except HistogramND 4 ps ~7 % lower, also with HistogramND's code reverted (code placement, not the change); Countrate 1-4 + 3 coincidences end to end ~28 M tags/s (loaded PC) |
-| App | `build/app/dantagger`; `--selftest` 33 steps PASS 2026-12-03 (incl. pulse-width mode on/off and a Pulse width panel; closing a panel forgets it; hysteresis slider click applied and read back) (coincidences: 1+2 at 8 k/s within 1 ns, ~80/s within 100 ps, 1+3 at the accidental estimate, the Add button with channels 1 and 2 hidden), screenshots; `--snapshot` works against the simulator |
+| Install / packaging | 2026-12-09: `build.py --install --prefix` (scratch) + `pip install ./python` into a fresh venv (default build isolation worked: PyPI reachable): Python tests on the installed package 43 PASS + 1 skipped + the known `test_api_coverage`; in place 44 of 45 (same as before). Dantagger-App's self-test 34 steps PASS against the installed library and against `build/` uninstalled. **Not yet installed into `~/.local` or any real venv** (open item 10) |
+| App | **Moved to Dantagger-App 2026-12-09.** Before: `build/app/dantagger`; `--selftest` 33 steps PASS 2026-12-03 (incl. pulse-width mode on/off and a Pulse width panel; closing a panel forgets it; hysteresis slider click applied and read back) (coincidences: 1+2 at 8 k/s within 1 ns, ~80/s within 100 ps, 1+3 at the accidental estimate, the Add button with channels 1 and 2 hidden), screenshots; `--snapshot` works against the simulator |
 | Hardware | Release 2 on the board 2026-10-22: calibrated 250 MHz DDR, link ~28 M records/s, 23.35 M tags/s live with 0 dropped (TDC_Firmware `project_1/results/2026-10-22-release2-hw/`) |
 | Release 3 | **Built and verified 2026-10-23, packaged** in TDC_Firmware `releases/release-3/` (tag `release-3`; BIN `ecc9ff7f…bad97f`): every build gate, full bench, RTL -> host cross-check with `build/rtl_frames` (271 frames, 33 compact, 0 failures), mutation 67/67. Host support here. **Not yet on the board** (open item 8) |
 
 ## Open items (need the user or hardware)
 
-1. First hardware session: `build/app/dantagger --snapshot DIR` (STOP +
+1. First hardware session: the app's `dantagger --snapshot DIR` (Dantagger-App) (STOP +
    STATUS, LCLKIN off if on), then Set up the board and a Countrate panel;
    Python `createTimeTagger()` twice (second: "setup skipped").
 2. Release 1 with the 24 + 20 policy reads out at most 2.27 M events/s per
@@ -412,14 +463,22 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
    question for the datasheet: whether PIN_ENA_STOP3/4 must be set for
    SDO3/4 to run in this mode (the policy keeps all four enabled).
 
+10. **Install for real** (2026-12-09): `python3 build.py --install` (into
+    `~/.local`), `pip install ./python` into the venvs that need it (the SDE
+    venv only if the user wants), then Dantagger-App's `build.py --install`.
+    Scripts that relied on `sys.path` / `PYTHONPATH` pointing at `python/`
+    keep working after `build.py --python`.
+
 ## How to work here
 
-- Build and test: see README.md (`build.py`, `pytest tests`,
-  `build/app/dantagger --selftest DIR`). Use the SDE venv's Python
-  (`/home/qittlab/dws/SDE/.venv/bin/python`) for the module; one heavy job at
-  a time.
-- The app self-test sets its own XDG_CONFIG_HOME / XDG_STATE_HOME / data
-  folder under DIR, so it never touches the user's settings.
+- Build and test: see README.md (`build.py [--python] [--tests]`,
+  `pytest tests`). Use the SDE venv's Python
+  (`/home/qittlab/dws/SDE/.venv/bin/python`) for the in-place module; one
+  heavy job at a time. The app and its self-test: Dantagger-App
+  (`--dantagger ../Dantagger/build` builds it against this tree uninstalled).
+- A change of the public headers or the library's behaviour that the app
+  relies on: bump `core/version.hpp` (minor for anything that changes the
+  binary interface) and the app's `MIN_LIBRARY`.
 - Tests that run SDE scripts use `PYTHONDONTWRITEBYTECODE=1` so nothing is
   written into SDE.
 - `../SDE/Dantagger` is gone (removed 2026-11-05). `../FPGA/TDC_Firmware` may be changed
@@ -533,3 +592,11 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   load-sensitive "recorder joined mid-run" check, 588 < 4727/4; PASS on an
   idle CPU), app self-test 34 steps PASS (step 0 now expects "Release 4"
   for the simulated FPGA), Python `test_fpga_sim.py` 5 PASS. Not committed.
+- 2026-12-09: Library split (user request; branch `library-split` from
+  `main`): `libdantagger.so` with soname by minor version, `build.py
+  --install/--uninstall` (headers, `dantagger.pc`, tdcctl), `core/version.*`,
+  pip packaging of `python/` against the installed library (no Python
+  installed by default), `RateMonitor` and the simulated signals moved into
+  the core, `TdcBackend::list_serials()`, tests on an installed package. The
+  app, `icon.png` and the GUI third-party code moved to Dantagger-App with
+  their history (pushed). README, provenance, the release-2 procedure note.
