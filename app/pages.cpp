@@ -202,6 +202,33 @@ void page_comparator(AppContext& ctx, PagesState& s) {
     }
     ui::card_end();
 
+    // Board delays live in dantagger-server and shift every program's tags
+    // (input delays in the channel tables are this app's own).
+    if (ui::card_begin("##board_delays", "Board delays  ·  dantagger-server, for every program on the board")) {
+        if (lock) ImGui::BeginDisabled();
+        for (int c = 1; c <= dt::kNumChannels; ++c) {
+            if (c > 1) ImGui::SameLine(0, 24);
+            ImGui::PushID(c);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(ui::channel_colour(c), "ch%d", c);
+            ImGui::SameLine();
+            double delay = static_cast<double>(v.board_delay_ps[static_cast<std::size_t>(c - 1)]);
+            bool done = false;
+            ui::time_input("##board_delay", &delay, -1e12, 1e12, 130, &done);
+            if (done) ctx.dev.set_board_delay(c, static_cast<std::int64_t>(delay));
+            ImGui::PopID();
+        }
+        if (lock) ImGui::EndDisabled();
+        if (v.connected) {
+            if (v.other_clients > 0)
+                ui::dim_text("board served by %s; %d other program%s connected (scripts see these delays too)",
+                             v.server.c_str(), v.other_clients, v.other_clients == 1 ? "" : "s");
+            else
+                ui::dim_text("board served by %s; no other program connected", v.server.c_str());
+        }
+    }
+    ui::card_end();
+
     const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     if (ui::card_begin("##led1", "LED1  ·  AW2013, dimmable", 0, half)) {
         if (lock) ImGui::BeginDisabled();

@@ -7,9 +7,12 @@
 // bar, log) with its setup pages.  Dear ImGui + ImPlot on GLFW/OpenGL,
 // everything compiled in.
 //
-//   dantagger [--simulate] [--serial S] [--data DIR] [--selftest DIR] [--snapshot DIR] [--reset-layout]
+//   dantagger [--simulate] [--serial S] [--server SOCKET] [--data DIR] [--selftest DIR] [--snapshot DIR] [--reset-layout]
 //
-// --simulate uses the simulated FPGA (synthetic laser + detectors);
+// The app reaches the board through dantagger-server (started if it is not
+// running), so Python scripts can use the board at the same time.
+// --simulate uses the simulated FPGA (synthetic laser + detectors) behind a
+// server inside the app;
 // --selftest DIR drives the whole app against it (setup, every panel, live
 // trigger change, recording and replay, layouts, scan), saves screenshots in
 // DIR and exits 0 on PASS; --snapshot DIR connects to the real board (STOP +
@@ -85,6 +88,7 @@ T gl_proc(const char* name) {
 struct Args {
     bool simulate{false};
     std::string serial;
+    std::string server;
     std::string data;
     std::string selftest;
     std::string snapshot;
@@ -1215,6 +1219,52 @@ void build_selftest(SelfTest& t, App& a, app::AppContext*& ctx_ref, GLFWwindow* 
         t.shot("16_hysteresis_slider.png");
         return true;
     }, 15);
+    static std::unique_ptr<dt::RemoteBackend> other;   // a script on the same server
+    static double trig_was = 0;
+    step("a second program on the server: board delay shared, its trigger change adopted", [=, &a, &t] {
+        auto* rb = a.dev.backend();
+        if (t.frames == 1) {
+            t.expect(rb != nullptr, "the app talks to dantagger-server");
+            if (!rb) return true;
+            dt::RemoteOptions o;
+            o.socket_path = rb->socket_path();
+            o.client_name = "self-test script";
+            o.spawn = false;
+            other = std::make_unique<dt::RemoteBackend>(o);
+            trig_was = a.dev.channels().trigger_v[2];
+            a.dev.set_board_delay(2, 1500);
+        }
+        if (t.frames == 3) other->set_trigger(3, 0.25);
+        const auto& v = a.dev.view();
+        const bool done = v.board_delay_ps[1] == 1500 && other->board_delay(2) == 1500 && v.other_clients == 1 &&
+                          std::fabs(a.dev.channels().trigger_v[2] - 0.25) < 0.002;
+        if (t.frames < 4 || (!done && t.elapsed() < 8)) return false;
+        t.expect(v.board_delay_ps[1] == 1500, "board delay 2 = 1500 ps shown in the app");
+        t.expect(other->board_delay(2) == 1500, "the other program sees the board delay");
+        t.expect(v.other_clients == 1, "one other program connected");
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "the other program's trigger level 3 adopted: %.4f V", a.dev.channels().trigger_v[2]);
+        t.expect(std::fabs(a.dev.channels().trigger_v[2] - 0.25) < 0.002, buf);
+        t.shot("17_board_delays.png");
+        return true;
+    }, 15);
+    step("the other program puts trigger 3 back and leaves; board delay 2 back to 0", [=, &a, &t] {
+        if (!other) return true;
+        if (t.frames == 1) {
+            a.dev.set_board_delay(2, 0);
+            other->set_trigger(3, trig_was);
+        }
+        const auto& v = a.dev.view();
+        const bool done = v.board_delay_ps[1] == 0 && std::fabs(a.dev.channels().trigger_v[2] - trig_was) < 0.002 &&
+                          !v.comparator_differs;
+        if (t.frames < 3 || (!done && t.elapsed() < 8)) return false;
+        t.expect(v.board_delay_ps[1] == 0, "board delay 2 back to 0");
+        t.expect(std::fabs(a.dev.channels().trigger_v[2] - trig_was) < 0.002, "trigger 3 adopted again");
+        t.expect(!v.comparator_differs, "no 'differ from the saved values' prompt for another program's change");
+        other->close();
+        other.reset();
+        return true;
+    }, 15);
 }
 
 }  // namespace
@@ -1225,12 +1275,13 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--simulate") args.simulate = true;
         else if (a == "--serial" && i + 1 < argc) args.serial = argv[++i];
+        else if (a == "--server" && i + 1 < argc) args.server = argv[++i];
         else if (a == "--data" && i + 1 < argc) args.data = argv[++i];
         else if (a == "--selftest" && i + 1 < argc) args.selftest = argv[++i];
         else if (a == "--snapshot" && i + 1 < argc) args.snapshot = argv[++i];
         else if (a == "--reset-layout") args.reset_layout = true;
         else {
-            std::printf("usage: dantagger [--simulate] [--serial S] [--data DIR] [--reset-layout]\n"
+            std::printf("usage: dantagger [--simulate] [--serial S] [--server SOCKET] [--data DIR] [--reset-layout]\n"
                         "       dantagger --selftest DIR     (simulated FPGA; screenshots in DIR; exit 0 = PASS)\n"
                         "       dantagger --snapshot DIR     (the real board, STOP + STATUS only; screenshots)\n");
             return a == "--help" || a == "-h" ? 0 : 2;
@@ -1306,7 +1357,7 @@ int main(int argc, char** argv) {
 
     int code = 0;
     {
-        app::Device device({args.simulate, args.serial, ""});
+        app::Device device({args.simulate, args.serial, "", args.server});
         App a(device);
         a.data_dir = args.data;
         if (!headless) load_session(a);
@@ -1335,12 +1386,14 @@ int main(int argc, char** argv) {
         while (!glfwWindowShouldClose(window)) {
             bool any_running = false;
             for (auto& p : a.panels) any_running |= p->running();
-            const auto v = device.view();
-            ui::g_pulse_width = v.connected && v.pulse_width;   // channel labels -1 / -2 for 3 / 4
-            if (v.busy || any_running || headless) glfwPollEvents();
+            if (device.view().busy || any_running || headless) glfwPollEvents();
             else glfwWaitEventsTimeout(0.25);
             if (!headless) log.dir = a.data_dir + "/logs";   // follows File > Choose the data folder
+            // The log first: it adopts comparator values another program set,
+            // so this frame's view never shows them as "differ from the saved".
             log.add(device.take_log());
+            const auto v = device.view();
+            ui::g_pulse_width = v.connected && v.pulse_width;   // channel labels -1 / -2 for 3 / 4
             app::AppContext ctx{device, v, a.data_dir};
             ctx_ptr = &ctx;
             for (auto& p : a.panels) p->update(ctx);

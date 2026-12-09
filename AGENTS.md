@@ -1,6 +1,6 @@
 # Dantagger (unified): agent instructions and project record
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
@@ -17,6 +17,23 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 
 ## User instructions
 
+- 2026-12-09: **Server restructure** (branch `tagger-server`, "keep this one
+  pushed to the remote repo too"). Goal: one persistent service keeps the
+  session with the board; several programs (the app, the user's own
+  streaming scripts) control it and read tags at the same time (not in the
+  same millisecond); the server provides raw tags, the client library turns
+  them into measurements; the app is built on the client library and **looks
+  and behaves exactly as now**. **The FPGA firmware stays unchanged.**
+  Answers: (1) the C++ app links the same client library that Python wraps
+  (not Python itself); (2) input delays and dead times stay per client in
+  software; **add board ("hardware") delays as global board settings**, all
+  existing measurements stay software; (3) when another client changes a
+  board setting, warn the running measurements; (4) local only (a network
+  transport may come later as a client). Then: "commit all the changes
+  related to release 4, push, rebase tagger-server onto it", and implement
+  the restructure to "a reasonable first pass" for later iteration. Done (see
+  Decisions, "Server"). Supersedes answer 8 of 2026-10-22 (Python and the app
+  never at the same time).
 - 2026-12-08: Countrate: "I only want the channels to show the largest text
   which is the current countrate. Remove the cumulative count total and also
   the avg / spread metrics. Push to remote and rebuild". Done: a tile shows
@@ -140,8 +157,9 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
      across measurements.**
   7. Keep Countrate vs trigger, LED controls and the `tdcctl` CLI; drop the
      Tk GUI; **no StartStop** mode.
-  8. Python and the app never run at the same time; each gives a clear error
-     if the FT601 is busy.
+  8. ~~Python and the app never run at the same time; each gives a clear error
+     if the FT601 is busy.~~ Superseded 2026-12-09: both are clients of
+     `dantagger-server` and share the board (direct mode keeps the old rule).
   9. Docking: use the best docking library (Dear ImGui docking branch).
   10. Frames: release 2 = shortest safe frame (tdcctl's automatic choice);
       release 1 = 24 + 20 bits until 16 + 18 is tested on the board. **Show in
@@ -363,7 +381,47 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   reachable; applied on release only (each change is an I²C write and pauses
   runs). Ω shown beside it. Python and `tdcctl` still take ohms.
 
-## Status (2026-12-03)
+- **Server (2026-12-09).** Cut at `Backend::run` → `RawChunk`: the server
+  (`core/server.cpp`, `server/main.cpp`) owns the only `TdcBackend` and
+  publishes decoded per-channel chunks (+ watermark, specials) to a
+  shared-memory ring (memfd over SCM_RIGHTS; one writer, readers map it
+  read-only, seqlock validity `reserve <= pos + capacity`, shared futex,
+  unconditional wake; status block for the rate bar); commands and events go
+  over a Unix stream socket (`core/ipc.*`, framed; replies carry an error
+  class rethrown as SettingsBusyError / DeviceError / invalid_argument).
+  Each client (`core/remote_backend.*`, a `Backend`) runs its own Merger and
+  Engine: input delays, dead times, virtual channels and measurements stay
+  per program. Board settings (trigger, hysteresis, resolution, pulse-width
+  mode, board delays) are global; a change broadcasts a `board_state` event;
+  measuring clients get warning kind "shared"; the app adopts another
+  program's comparator values as its saved ones (so "apply the saved
+  comparator at start" does not fight scripts). **Board delays** are applied
+  by the server's publisher (events of channel c + delay[c]; watermark,
+  run base and specials + the minimum delay); not persisted, not in raw
+  recordings. Streaming = the union of the clients' demand; a client joining
+  mid-run synthesizes a run start at the previous watermark; 250 ms linger
+  after a client's last measurement; a lapped reader gets "overflow" and a
+  gap. **Exclusive sections** (the app's setup pages, Python device
+  commands): a board token pauses streaming; the client's own
+  `tdcctl::Session` runs over a `Tunnel` transport to the server's
+  `TdcBackend::transport()`, so the FPGA sees the same commands as before;
+  `allow_while_others_stream` false refuses while another client demands. A
+  client that leaves inside a section: `recover_session()`. A failed run:
+  Failure message to every client (DeviceError), then the server tries
+  `recover_session()` and closes the board if it does not answer (the next
+  demand opens it again: the Ft+ replug case). Lifecycle: clients spawn the
+  server if nobody answers (double fork, `~/.local/state/dantagger/server.log`);
+  socket `$DANTAGGER_SERVER` / `$XDG_RUNTIME_DIR/dantagger/board.sock`; a lock
+  file stops a second server; in-process servers for Python
+  `simulate="fpga"`, the app's `--simulate` and tests. `automatic_setup`
+  (Python open) leaves a set-up board as is while other clients share it,
+  alone it is the old behaviour. Python `createTimeTagger(direct=True)` /
+  `DANTAGGER_DIRECT=1` = the old in-process board. Recordings are written by
+  the server (`RemoteRecording`). The app's frame loop now takes its view
+  after `take_log()` (adoption first: no one-frame "differ from the saved"
+  flash).
+
+## Status (2026-12-09)
 
 | Part | State |
 |---|---|
@@ -373,6 +431,7 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 | Core C++ tests | 4,493,997 checks PASS 2026-12-03 (also ASan/UBSan; every normal-mode hardware case also checks that no tag arrives late): pulse-width mode (above), coincidence virtual channels (chunking invariance, run gap and overflow resets, numbering), release-3 (compact and 64-bit), release-2 and release-1 policy frames on the simulated FPGA, windows across run gaps, recorder -> file backend round trip (from run start, joined mid-run, time limit) |
 | Python tests | 44 of 45 PASS 2026-12-03, bit-exact against Swabian (oracle), coincidences and pulse width included. `test_api_coverage` FAILS since SDE added `tomography_hist_autotune_new.py` (2026-11-23), which calls `tagger.sync()`: Dantagger has no `sync` (unrelated to pulse width; not addressed) |
 | Benchmarks | as SDE/Dantagger within noise: end to end tomography set 55-59 M tags/s, HistogramND 360-372, decoder 85-99 M records/s (noisy). 2026-11-16 against `main` side by side: equal within noise except HistogramND 4 ps ~7 % lower, also with HistogramND's code reverted (code placement, not the change); Countrate 1-4 + 3 coincidences end to end ~28 M tags/s (loaded PC) |
+| Server | 2026-12-09, branch `tagger-server`: `build/server_tests` 190 checks PASS (ring lapping, two clients at once with one joining mid-run, board vs input delays exact to the ps, shared trigger + "shared" warning, refused exclusive section, client leaving inside a section, wedged board → every client fails, server recovers by reopening); Python `tests/test_server.py` 2 PASS (two processes on `dantagger-server --simulate`, killed server raises); app self-test through the in-process server. **Not on the board yet** (open item 10) |
 | App | `build/app/dantagger`; `--selftest` 33 steps PASS 2026-12-03 (incl. pulse-width mode on/off and a Pulse width panel; closing a panel forgets it; hysteresis slider click applied and read back) (coincidences: 1+2 at 8 k/s within 1 ns, ~80/s within 100 ps, 1+3 at the accidental estimate, the Add button with channels 1 and 2 hidden), screenshots; `--snapshot` works against the simulator |
 | Hardware | Release 2 on the board 2026-10-22: calibrated 250 MHz DDR, link ~28 M records/s, 23.35 M tags/s live with 0 dropped (TDC_Firmware `project_1/results/2026-10-22-release2-hw/`) |
 | Release 3 | **Built and verified 2026-10-23, packaged** in TDC_Firmware `releases/release-3/` (tag `release-3`; BIN `ecc9ff7f…bad97f`): every build gate, full bench, RTL -> host cross-check with `build/rtl_frames` (271 frames, 33 compact, 0 failures), mutation 67/67. Host support here. **Not yet on the board** (open item 8) |
@@ -412,6 +471,15 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
    question for the datasheet: whether PIN_ENA_STOP3/4 must be set for
    SDO3/4 to run in this mode (the policy keeps all four enabled).
 
+10. **Server on the board** (2026-12-09): nothing has run on hardware.
+    Suggested: `build/dantagger-server` in a terminal, the app, then a
+    Python script measuring at the same time (`createTimeTagger()`); check
+    `dantagger-server --status`, a trigger change from the script while the
+    app measures, the setup pages while nobody else measures; full-rate
+    throughput through the ring (the single-process path did 23.35 M tags/s).
+    Open questions: whether board delays should persist (state file), and a
+    network transport (later, user).
+
 ## How to work here
 
 - Build and test: see README.md (`build.py`, `pytest tests`,
@@ -426,6 +494,11 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   (since 2026-10-22), never its `releases/` folders.
 
 ## Lessons
+
+- 2026-12-09: a shared-memory reader must never write the shared header:
+  mapping it read-only (so one client cannot corrupt the others) turned a
+  reader-side "waiters" counter into a segfault; the writer wakes
+  unconditionally instead.
 
 - 2026-12-08: a cleanup command after a failure (LCLKIN off, a STATUS) must
   not replace the failure's message: the board that stopped answering made
@@ -533,3 +606,13 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   load-sensitive "recorder joined mid-run" check, 588 < 4727/4; PASS on an
   idle CPU), app self-test 34 steps PASS (step 0 now expects "Release 4"
   for the simulated FPGA), Python `test_fpga_sim.py` 5 PASS. Not committed.
+- 2026-12-09: Release 4 and error-reporting work committed and pushed to
+  `main` (user request); `tagger-server` rebased onto it. Server restructure
+  (user request): `dantagger-server`, the client library (`RemoteBackend`),
+  shared-memory tag ring, board delays, exclusive sections through a tunnel,
+  server-side recordings and rate monitor, Python over the server (direct
+  mode kept), the app over the client library (Board delays card on the
+  Comparator page, adopts other programs' comparator values), server
+  recovery after a failed run, tests (`build/server_tests` 190 checks,
+  `tests/test_server.py`, self-test steps 34-35: 36 steps PASS), README
+  server section. Committed on `tagger-server` and pushed.

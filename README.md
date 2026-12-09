@@ -2,8 +2,11 @@
 
 Software for the TDC board (Alchitry Au V2 + Ft+ FT601 + comparator board +
 TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`, releases 1 and 2).
-One package with three faces over one C++ core:
+One package with four faces over one C++ core:
 
+- **`dantagger-server`** (`build/dantagger-server`): keeps the board open
+  and shares it. The app and every Python script are its clients, all at
+  the same time; they start it themselves when it is not running.
 - **The Dantagger app** (`build/app/dantagger`): every measurement type as a
   panel; any number running at once on the live stream or on saved tag
   files; panels as tabs, side by side, or in their own windows.
@@ -15,13 +18,18 @@ One package with three faces over one C++ core:
 
 ```
 FT601 (D3XX) ─ host/  tdcctl library: transport, protocol, session, calibration, simulated FPGA
-            └─ core/  TdcBackend (both releases) → RecordDecoder → Merger → Engine → measurements
-                      Countrate · Counter · Histogram · Correlation · HistogramND · TimeTagStream · PulseWidth
-                      virtual channels: Coincidence (channels 5-31, counted by any measurement)
-                      pulse-width mode: both edges of inputs 1, 2 (falling = channels -1, -2)
-                      FileBackend (saved tag streams) · StreamRecorder (raw record files)
+            └─ dantagger-server (one process per board)
+                 TdcBackend (all releases) → RecordDecoder → board delays → tag ring (shared memory)
+                 board settings · exclusive sections (tunnel) · raw recordings · rate monitor
+                      │ Unix socket (commands, events) + read-only ring (decoded chunks)
+                 ┌────┴───────────────────────────────┐
+            client library (core/, in each program): RemoteBackend → Merger → Engine → measurements
+                 Countrate · Counter · Histogram · Correlation · HistogramND · TimeTagStream · PulseWidth
+                 virtual channels: Coincidence (channels 5-31, counted by any measurement)
+                 input delays, dead times: each program's own
+                 FileBackend (saved tag streams) · SimBackend (synthetic signals)
      ├─ python/Dantagger   pybind11 module + the Swabian-style API
-     └─ app/               Dear ImGui (docking) + ImPlot app, links the core directly
+     └─ app/               Dear ImGui (docking) + ImPlot app, links the client library
 ```
 
 ## Build
@@ -31,13 +39,13 @@ Python the module is for (the SDE venv's 3.12):
 
 ```sh
 PY=/home/qittlab/dws/SDE/.venv/bin/python
-$PY build.py               # Python module + tdcctl
+$PY build.py               # Python module + dantagger-server + tdcctl
 $PY build.py --app         # + the app (build/app/dantagger, portable copy in build/app/dist/)
-$PY build.py --tests       # + C++ tests (host library 166 checks, core 4.49 M checks)
+$PY build.py --tests       # + C++ tests (host library, core 4.49 M checks, server: build/server_tests)
 $PY build.py --asan        # the C++ tests under AddressSanitizer + UBSan
 $PY build.py --bench       # + build/bench
-$PY -m pytest tests        # Python tests (45; bit-exact against the Swabian library where installed)
-build/app/dantagger --selftest /tmp/dt-selftest   # the app against the simulated FPGA (31 steps, screenshots)
+$PY -m pytest tests        # Python tests (bit-exact against the Swabian library where installed)
+build/app/dantagger --selftest /tmp/dt-selftest   # the app against the simulated FPGA (36 steps, screenshots)
 ```
 
 The app needs, to build: `libgl-dev libx11-dev libxrandr-dev libxinerama-dev
@@ -46,18 +54,100 @@ libxcursor-dev libxi-dev`. At run time only a desktop with an OpenGL driver
 and `libftd3xx.so`); the FT601 needs the same udev rule as here; the file
 dialogs use `zenity`. The core is compiled for x86-64-v3 (AVX2).
 
+## The server
+
+One process, `dantagger-server`, keeps the board open; the app and every
+Python script talk to it, several at once. Nothing needs starting by hand:
+the first program that wants the board starts the server (double fork, its
+log in `~/.local/state/dantagger/server.log`), and the server stays when the
+programs leave, with the board open and calibrated.
+
+```sh
+build/dantagger-server                # in the foreground (Ctrl-C ends it); the only FT601 board
+build/dantagger-server --simulate     # the simulated FPGA with the app's simulated signals
+build/dantagger-server --status       # the board, who is connected, rates
+build/dantagger-server --stop         # ends a running server (the board closes)
+```
+
+Options: `--socket PATH`, `--serial S`, `--state-dir DIR`, `--ring-mb N`
+(tag ring, default 256 MiB, ~1 s at the link's top rate), `--no-open`,
+`--quiet`. The socket: `$DANTAGGER_SERVER`, else
+`$XDG_RUNTIME_DIR/dantagger/board.sock` (else `/tmp/dantagger-<uid>/`); one
+server per socket. Clients find the binary next to their own library or
+program, or at `$DANTAGGER_SERVER_BIN`.
+
+**What is shared and what is not.**
+
+- **The board's settings are global:** trigger levels, hysteresis, the
+  resolution mode, pulse-width mode and the **board delays**. A change by one
+  program pauses the run briefly (the firmware refuses comparator commands
+  while streaming), and every other program that is measuring gets a warning
+  naming who changed what (Python: the banner "ANOTHER PROGRAM CHANGED THE
+  BOARD DURING A MEASUREMENT"; the app: its log). The app keeps another
+  program's trigger and hysteresis as its saved values, so it does not put
+  its own back at the next start.
+- **Everything else is each program's own:** measurements, input delays
+  (`setInputDelay`, the app's channel table), dead times, coincidence
+  channels. The server decodes the board's records once and publishes the
+  decoded tags; each program merges, delays and measures them itself.
+- **Board delays** (`setDelayHardware` / `getDelayHardware` in Python, the
+  "Board delays" card on the app's Comparator page) shift a channel's tags
+  for every program before its input delays. They are a server setting, not
+  a firmware feature (the firmware has none), so they are lost when the server
+  exits and are not in raw recordings.
+
+**Streaming.** The board streams while any program measures. A program
+that starts during another's run joins it (its first tags are the run's
+next ones); a program that stops keeps its demand 250 ms, so a quick
+stop / start does not restart the board. A program that falls more than the
+ring behind (~1 s at full rate) gets an "overflow" warning and a gap in its
+timeline; the others are not slowed down.
+
+**Device commands that need the board to themselves** (Set up the board,
+calibration, trigger scan, Count 1 s, the GPX2 and LVDS pages, LEDs) run
+in an exclusive section: the program's own `tdcctl` session talks to the
+board through the server (same commands on the wire as before), while the
+others' runs pause. The ones that must not interrupt anybody (calibration,
+scan, count, GPX2) are refused while another program measures: "other
+programs are measuring on this board: …". A program that dies inside a
+section is cleaned up after (the board is re-synchronised).
+
+**Opening.** `createTimeTagger()` connects; the first open after the board is
+plugged in still configures and calibrates. While other programs share the
+board, an open leaves a set-up board exactly as it is (their resolution and
+pulse-width mode stay); alone, it behaves as before (defaults applied, as the
+single-program library did).
+
+**Raw recordings** ("save raw tags", TimeTagStream "stream to disk") are
+written by the server, where the raw records are; the paths are the
+program's (absolute), on this computer.
+
+**When the board fails** mid-run (e.g. the FT601 stops answering), every
+program measuring gets the error. The server then stops the run the FPGA may
+still be streaming; if the board does not answer, it closes it, and the next
+program that measures opens it again (replug the Ft+ USB cable first: the Au
+reset does not reset the FT601).
+
+**Without the server.** `createTimeTagger(direct=True)` (or env
+`DANTAGGER_DIRECT=1`) opens the board in the script's own process as before:
+nobody else can use it meanwhile, and a running server holds it (the error
+says so). `createTimeTagger(simulate="fpga")` and the app's `--simulate` run
+a server inside their own process.
+
 ## The app
 
 ```sh
 build/app/dantagger              # the board
 build/app/dantagger --simulate   # a simulated board: 1 MHz laser on ch 4, detectors on 1 and 2 (31.55 / 31.75 ns), Poisson on 3
+build/app/dantagger --server SOCKET   # a dantagger-server on another socket (default: the one Python uses too)
 ```
 
 **Icon.** `icon.png` in the repository root is the app's icon: every app
 build embeds it (no file is needed next to the binary), and the window class
 is `Dantagger` (for a desktop launcher's `StartupWMClass`).
 
-**Board.** Connecting changes nothing on the board. The sidebar and the
+**Board.** The app is a client of `dantagger-server` (see above): scripts can
+measure on the board while the app does. Connecting changes nothing on the board. The sidebar and the
 *TDC-GPX2 & LVDS* page show the firmware release and the capture format
 (e.g. *Release 2 (design 0x54440002) · 24 + 18-bit frames (42 bits), DDR at
 LCLKIN 250 MHz: at most 11.90 M events/s per channel*). If the board is not
@@ -364,10 +454,11 @@ off if on; screenshots of the Comparator and TDC pages).
 |---|---|
 | `build.py` | the build (see above) |
 | `host/` | TDC_Firmware's host library and `tdcctl` (copied; changes in `docs/PROVENANCE.md`) and its tests |
-| `core/` | the Dantagger core: `tdc_backend` (board, both releases, frame policy, taps), `record_decoder`, `merger`, `engine`, `measurements`, `tagger`, `file_backend`, `recorder`, `sim_backend`, `python/module.cpp` |
+| `core/` | the Dantagger core: `tdc_backend` (board, all releases, frame policy, taps), `record_decoder`, `merger`, `engine`, `measurements`, `tagger`, `file_backend`, `recorder`, `sim_backend`, `rate_monitor`, `python/module.cpp`; the server: `server` (board owner), `remote_backend` (the client side), `ipc` (socket messages, shared-memory tag ring), `chunk_sink`, `sim_signals` |
+| `server/` | `dantagger-server`'s `main.cpp` |
 | `python/Dantagger/` | the Python package (`_dantagger*.so` is built into it) |
-| `app/` | the app: `main.cpp` (window, docking, sidebar, rate bar, layouts, self-test), `device` (board worker, shared channel settings, scan, pulse-width mode), `panel` (panel base, channel table), `panel_*.cpp` (the seven types; Pulse width is in `panel_hist1d.cpp`), `pages` (setup pages), `ui_common`, `rate_monitor`, `config` |
-| `tests/` | Python tests, `tests/cpp/test_core.cpp`, the Swabian oracle |
+| `app/` | the app: `main.cpp` (window, docking, sidebar, rate bar, layouts, self-test), `device` (board worker, shared channel settings, scan, pulse-width mode), `panel` (panel base, channel table), `panel_*.cpp` (the seven types; Pulse width is in `panel_hist1d.cpp`), `pages` (setup pages), `ui_common`, `config` |
+| `tests/` | Python tests (`test_server.py`: two programs on a `dantagger-server --simulate`), `tests/cpp/test_core.cpp`, `tests/cpp/test_server.cpp`, the Swabian oracle |
 | `bench/` | benchmarks |
 | `switch/`, `tools/` | the `import TimeTagger` switch and its installer; the Swabian usage scanner; `usb_bench.cpp` |
 | `third_party/` | FTDI D3XX 1.1.8, pybind11 3.1.0, Dear ImGui 1.90.9-docking, ImPlot 0.16, GLFW 3.4, portable-file-dialogs 0.1.0 |

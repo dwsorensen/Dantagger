@@ -46,7 +46,7 @@ public:
     SimBackend(const std::array<SimSignal, kNumChannels>& signals, double speed, std::uint64_t seed);
     std::string serial() const override { return "SIMULATED"; }
     std::string model() const override { return "Dantagger simulated TDC"; }
-    void run(Engine& engine, const std::function<bool()>& should_stop) override;
+    void run(ChunkSink& engine, const std::function<bool()>& should_stop) override;
     double set_trigger(int channel, double volts) override;
     double set_hysteresis(int channel, double ohms) override {
         hysteresis_[static_cast<std::size_t>(channel - 1)] = ohms;
@@ -90,7 +90,7 @@ public:
     ReplayBackend(std::vector<timestamp_t> times, std::vector<std::int8_t> channels, double speed);
     std::string serial() const override { return "REPLAY"; }
     std::string model() const override { return "Dantagger replay"; }
-    void run(Engine& engine, const std::function<bool()>& should_stop) override;
+    void run(ChunkSink& engine, const std::function<bool()>& should_stop) override;
     double set_trigger(int, double volts) override { return volts; }
     double set_hysteresis(int, double ohms) override { return ohms; }
     void set_resolution(int) override {}

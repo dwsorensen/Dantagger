@@ -160,7 +160,7 @@ std::string FileBackend::info() {
     return o.str();
 }
 
-void FileBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
+void FileBackend::run(ChunkSink& engine, const std::function<bool()>& should_stop) {
     if (finished_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         return;

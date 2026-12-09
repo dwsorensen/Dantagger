@@ -88,8 +88,10 @@ def test_stream_only_while_measuring_and_rates(board):
     assert cr.getCaptureDuration() == int(0.5e12)
     assert c.getData().sum() > 0
     import time
-    for _ in range(100):
-        if not t._t.streaming():
+    # The board streams on for the client's linger (250 ms, so quick stop/start
+    # sequences do not restart it), then dantagger-server stops it.
+    for _ in range(300):
+        if not t._t.streaming() and not core.sim_fpga_state()["lclk_en"]:
             break
         time.sleep(0.01)
     assert not t._t.streaming() and not core.sim_fpga_state()["lclk_en"]

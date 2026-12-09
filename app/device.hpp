@@ -6,6 +6,15 @@
 // talk to the live dt::Tagger directly (its engine), so they never wait for
 // the worker.
 //
+// The app is a client of dantagger-server (core/server.hpp), like Python
+// scripts: the live tagger runs over a dt::RemoteBackend, started if no
+// server runs (--simulate: a server inside the app with the simulated FPGA).
+// Device commands run in the server's exclusive sections through a tunnelled
+// tdcctl::Session, so the setup pages work as before.  When another program
+// changes the trigger levels or hysteresis, the app takes the board's values
+// as its saved ones (so it does not put its old values back at its next
+// measurement and spoil the other program's).
+//
 // The live tagger uses SettingsPolicy::restart (user, 2026-10-22): a trigger,
 // hysteresis, delay or dead-time change while measurements run stops the
 // run, applies the change and streams on.  Connecting changes nothing on the
@@ -22,7 +31,7 @@
 // the tagger on every connect (and to file replays).
 
 #include "rate_monitor.hpp"
-
+#include "remote_backend.hpp"
 #include "tagger.hpp"
 #include "tdc_backend.hpp"
 #include "tdcctl/tdc_protocol.hpp"
@@ -87,12 +96,28 @@ struct ScanPoint {
     std::uint64_t dropped{0};
 };
 
+// The rate bar's numbers: the server's rate monitor (every run of the board,
+// whichever program asked for it), with totals since this app's last reset.
+class RateView {
+public:
+    using Snapshot = dt::RateMonitor::Snapshot;
+    Snapshot snapshot();
+    void reset_totals();
+    void set_source(std::function<Snapshot()> source);
+
+private:
+    std::mutex mu_;
+    std::function<Snapshot()> source_;
+    Snapshot base_{};
+};
+
 class Device {
 public:
     struct Options {
         bool simulate{false};
         std::string serial;
         std::string state_dir;          // calibration state (empty: the Python library's default)
+        std::string server;             // dantagger-server socket (empty: the default, started if needed)
     };
 
     struct View {
@@ -116,6 +141,9 @@ public:
         bool streaming{false};
         std::string error;              // device failure (the engine stopped every measurement)
         bool comparator_differs{false}; // board comparator != saved values
+        std::array<std::int64_t, dt::kNumChannels> board_delay_ps{};   // server-side, for every program
+        std::string server;             // where the board is served from
+        int other_clients{0};           // other programs connected to the server
         // quick count
         bool counting{false};
         std::optional<CountResult> last_count;
@@ -141,7 +169,7 @@ public:
     void disconnect();
     // The live tagger (null when not connected).  Any thread.
     std::shared_ptr<dt::Tagger> tagger();
-    dt::TdcBackend* backend();          // of tagger(); valid while that tagger lives
+    dt::RemoteBackend* backend();       // of tagger(); valid while that tagger lives
 
     // Device commands (worker thread).  Without `while_measuring` they are
     // refused while measurements run; with it the run pauses around them.
@@ -169,11 +197,14 @@ public:
     // match.  Throws when the board refuses.
     void apply_saved_comparator_if_differs();
     void adopt_board_comparator();      // the board's values become the saved ones
+    // Board delay (dantagger-server: every program sees it; the app's own input
+    // delays stay its own).  Running measurements pause and resume.
+    bool set_board_delay(int channel, std::int64_t ps);
 
     View view();
     std::vector<LogLine> take_log();
     void log(Level level, const std::string& text);
-    RateMonitor& rates() { return *rates_; }
+    RateView& rates() { return rates_; }
     bool simulated() const { return options_.simulate; }
     bool idle();                        // no job queued or running
 
@@ -187,15 +218,18 @@ private:
     void save_channels();
     void load_channels();
     void apply_software_settings(dt::Tagger& t);
+    void on_remote_event(const dt::RemoteEvent& e);   // the connection's thread
+    void adopt_if_changed_elsewhere();                // UI thread
 
     Options options_;
-    std::shared_ptr<RateMonitor> rates_;
+    RateView rates_;
+    std::atomic<bool> adopt_pending_{false};
     ChannelSettings channels_;          // UI thread
     std::string channels_path_;
 
     std::mutex tagger_mu_;
     std::shared_ptr<dt::Tagger> tagger_;
-    dt::TdcBackend* backend_{nullptr};
+    dt::RemoteBackend* backend_{nullptr};
 
     std::mutex mutex_;
     std::condition_variable cv_;

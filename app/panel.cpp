@@ -79,8 +79,11 @@ void Panel::detach() {
 
 void Panel::finish_recording(AppContext* ctx) {
     if (!recorder_) return;
-    if (rec_backend_) rec_backend_->remove_tap(recorder_.get());
-    recorder_->finish();
+    try {
+        recorder_->finish();
+    } catch (const std::exception& e) {
+        if (ctx) log(*ctx, Level::error, std::string("raw tag recording: ") + e.what());
+    }
     const auto p = recorder_->progress();
     recordings_.push_back(p.path);
     if (ctx) {
@@ -92,7 +95,6 @@ void Panel::finish_recording(AppContext* ctx) {
         if (!p.error.empty()) log(*ctx, Level::error, p.error);
     }
     recorder_.reset();
-    rec_backend_ = nullptr;
     rec_tagger_.reset();
 }
 
@@ -158,15 +160,18 @@ void Panel::start(AppContext& ctx, bool clear) {
             if (save_raw || records_always()) {
                 std::error_code ec;
                 std::filesystem::create_directories(ctx.data_dir, ec);
-                dt::StreamRecorder::Options o;
-                o.path = (std::filesystem::path(ctx.data_dir) / ui::timestamped(ui::safe_name(title), ".bin")).string();
+                dt::RecordingOptions o;
+                o.path = std::filesystem::absolute(std::filesystem::path(ctx.data_dir) /
+                                                   ui::timestamped(ui::safe_name(title), ".bin"))
+                             .string();
                 o.max_seconds = run_s;
                 o.channel_mask = record_mask();
                 o.note = std::string(kind_title(kind_)) + " panel '" + title + "'";
-                recorder_ = std::make_shared<dt::StreamRecorder>(o);
+                // The server records (only it sees the raw records); the file is the same as before.
+                auto* b = ctx.dev.backend();
+                if (!b) throw std::runtime_error("not connected");
+                recorder_ = b->start_recording(o);
                 rec_tagger_ = tagger_;
-                rec_backend_ = ctx.dev.backend();
-                if (rec_backend_) rec_backend_->add_tap(recorder_);
             }
             tagger_->engine().start({m_.get()}, duration, clear);
         }

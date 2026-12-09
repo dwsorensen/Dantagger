@@ -4,6 +4,8 @@
 
 #include "engine.hpp"
 #include "measurements.hpp"
+#include "remote_backend.hpp"
+#include "server.hpp"
 #include "sim_backend.hpp"
 #include "tagger.hpp"
 #include "tdc_backend.hpp"
@@ -135,13 +137,45 @@ PYBIND11_MODULE(_dantagger, mod) {
         .def("info", [](Tagger& t) { return t.backend().info(); })
         .def("setup_action",
              [](Tagger& t) {
+                 if (auto* r = dynamic_cast<RemoteBackend*>(&t.backend())) return r->setup_action();
                  auto* b = dynamic_cast<TdcBackend*>(&t.backend());
                  return b ? b->setup_action() : std::string("none");
              })
         .def("setup_message",
              [](Tagger& t) {
+                 if (auto* r = dynamic_cast<RemoteBackend*>(&t.backend())) return r->setup_message();
                  auto* b = dynamic_cast<TdcBackend*>(&t.backend());
                  return b ? b->setup_message() : std::string();
+             })
+        .def("shared", [](Tagger& t) { return t.backend().shared(); })
+        .def("has_board_delays", &Tagger::has_board_delays)
+        .def("set_board_delay", &Tagger::set_board_delay, py::call_guard<py::gil_scoped_release>())
+        .def("board_delay", &Tagger::board_delay)
+        .def("server_socket",
+             [](Tagger& t) {
+                 auto* r = dynamic_cast<RemoteBackend*>(&t.backend());
+                 return r ? r->socket_path() : std::string();
+             })
+        .def("server_clients",
+             [](Tagger& t) {
+                 py::list out;
+                 auto* r = dynamic_cast<RemoteBackend*>(&t.backend());
+                 if (!r) return out;
+                 std::vector<RemoteBackend::ClientInfo> cs;
+                 {
+                     py::gil_scoped_release release;
+                     cs = r->clients();
+                 }
+                 for (const auto& c : cs) {
+                     py::dict d;
+                     d["id"] = c.id;
+                     d["name"] = c.name;
+                     d["pid"] = c.pid;
+                     d["measuring"] = c.measuring;
+                     d["me"] = c.id == r->client_id();
+                     out.append(d);
+                 }
+                 return out;
              })
         .def("take_warnings", [](Tagger& t) { return t.log().take(); })
         .def("dropped_total", [](Tagger& t) { return t.log().dropped(); })
@@ -157,19 +191,47 @@ PYBIND11_MODULE(_dantagger, mod) {
     mod.def(
         "open_tdc",
         [](const std::string& serial, bool simulate_fpga, bool recalibrate, int ref_bits, int stop_bits,
-           const std::string& state_dir) {
-            TdcOptions o;
-            o.serial = serial;
-            o.simulate_fpga = simulate_fpga;
-            o.recalibrate = recalibrate;
-            o.ref_index_bits = ref_bits;
-            o.stop_bits = stop_bits;
-            o.state_dir = state_dir;
+           const std::string& state_dir, bool direct, const std::string& socket, const std::string& client_name) {
+            if (direct) {   // this process opens the board itself (no server; nobody else can use it meanwhile)
+                TdcOptions o;
+                o.serial = serial;
+                o.simulate_fpga = simulate_fpga;
+                o.recalibrate = recalibrate;
+                o.ref_index_bits = ref_bits;
+                o.stop_bits = stop_bits;
+                o.state_dir = state_dir;
+                py::gil_scoped_release release;
+                return std::make_shared<Tagger>(std::make_unique<TdcBackend>(o));
+            }
+            RemoteOptions o;
+            o.client_name = client_name;
             py::gil_scoped_release release;
-            return std::make_shared<Tagger>(std::make_unique<TdcBackend>(o));
+            if (simulate_fpga) {   // the simulated FPGA behind a server inside this process
+                ServerOptions so;
+                so.board.simulate_fpga = true;
+                so.board.state_dir = state_dir;
+                so.ring_bytes = 64u << 20;
+                so.quiet = true;
+                o.socket_path = Server::start_in_process("python-simulated:" + state_dir, so);
+                o.spawn = false;
+            } else {
+                o.socket_path = socket;
+                o.serial = serial;
+                if (!serial.empty()) o.server_args = {"--serial", serial};
+                if (!state_dir.empty()) {
+                    o.server_args.push_back("--state-dir");
+                    o.server_args.push_back(state_dir);
+                }
+            }
+            auto backend = std::make_unique<RemoteBackend>(o);
+            backend->automatic_setup(recalibrate, ref_bits, stop_bits);
+            return std::make_shared<Tagger>(std::move(backend));
         },
         py::arg("serial") = "", py::arg("simulate_fpga") = false, py::arg("recalibrate") = false,
-        py::arg("ref_bits") = 0, py::arg("stop_bits") = 0, py::arg("state_dir") = "");
+        py::arg("ref_bits") = 0, py::arg("stop_bits") = 0, py::arg("state_dir") = "", py::arg("direct") = false,
+        py::arg("socket") = "", py::arg("client_name") = "");
+    mod.def("default_server_socket", [] { return ipc::default_socket_path(); });
+    mod.def("server_binary", [] { return find_server_binary(); });
     mod.def(
         "open_sim",
         [](const py::list& signals, double speed, std::uint64_t seed) {
@@ -194,7 +256,11 @@ PYBIND11_MODULE(_dantagger, mod) {
         py::arg("times"), py::arg("channels"), py::arg("speed") = -1.0);
 
     // Simulated-FPGA controls (tests).
-    mod.def("sim_fpga_unplug", [] { TdcBackend::simulate_unplug(); });
+    mod.def("sim_fpga_unplug", [] {
+        py::gil_scoped_release release;
+        Server::stop_in_process();   // their boards go with the simulated FPGA
+        TdcBackend::simulate_unplug();
+    });
     mod.def(
         "sim_fpga_set",
         [](double event_rate_hz, double gpx_ppm, std::uint64_t latency_ps, std::uint64_t latency_jitter_ps,

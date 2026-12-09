@@ -152,7 +152,7 @@ void SimBackend::generate(timestamp_t t0, timestamp_t t1, RawChunk& chunk) {
     chunk.watermark = release;
 }
 
-void SimBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
+void SimBackend::run(ChunkSink& engine, const std::function<bool()>& should_stop) {
     // Tag time follows the wall clock since the backend was created (so idle
     // time between runs is a real gap), and never goes back.
     const auto since_open =
@@ -212,7 +212,7 @@ ReplayBackend::ReplayBackend(std::vector<timestamp_t> times, std::vector<std::in
     if (!times_.empty() && times_.front() < 0) throw std::invalid_argument("replay: times must be >= 0");
 }
 
-void ReplayBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
+void ReplayBackend::run(ChunkSink& engine, const std::function<bool()>& should_stop) {
     const timestamp_t base = first_run_ ? 0 : position_;
     first_run_ = false;
     {

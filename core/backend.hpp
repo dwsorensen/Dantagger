@@ -5,14 +5,14 @@
 // run() while measurements are running; settings are applied only between
 // runs (the firmware refuses comparator commands while streaming).
 
+#include "chunk_sink.hpp"
 #include "common.hpp"
 
 #include <functional>
+#include <stdexcept>
 #include <string>
 
 namespace dt {
-
-class Engine;
 
 class Backend {
 public:
@@ -20,11 +20,11 @@ public:
     virtual std::string serial() const = 0;
     virtual std::string model() const = 0;
 
-    // Streams one run into `engine`: the first chunk has run_begin, the last
-    // run_end.  Returns when should_stop() becomes true (polled every few ms).
-    // Throws on a device failure (after closing the run with a run_end chunk
-    // if it had begun).
-    virtual void run(Engine& engine, const std::function<bool()>& should_stop) = 0;
+    // Streams one run into `sink` (the engine, or the server's publisher):
+    // the first chunk has run_begin, the last run_end.  Returns when
+    // should_stop() becomes true (polled every few ms).  Throws on a device
+    // failure (after closing the run with a run_end chunk if it had begun).
+    virtual void run(ChunkSink& sink, const std::function<bool()>& should_stop) = 0;
 
     // ---- between runs only ----------------------------------------------------
     virtual double set_trigger(int channel, double volts) = 0;        // returns the applied level
@@ -51,6 +51,25 @@ public:
     // Multi-line description (configuration, calibration, link).
     virtual std::string info() = 0;
     virtual void close() {}
+
+    // ---- shared boards (RemoteBackend: dantagger-server) ---------------------------
+    // Runs `fn` while the backend has the board to itself (no run streaming
+    // for anyone).  With `allow_while_others_stream` false it refuses
+    // (SettingsBusyError) while another client of the board measures.
+    virtual void exclusive(const char* /*what*/, bool /*allow_while_others_stream*/, const std::function<void()>& fn) {
+        fn();
+    }
+    // True when other programs share the board: its settings (current_*) can
+    // change without this process asking.
+    virtual bool shared() const { return false; }
+    // Board delays: per-channel delays the server adds to every tag of the
+    // board, for every client (before each client's own software input
+    // delays).  Between runs only.
+    virtual bool has_board_delays() const { return false; }
+    virtual void set_board_delay(int /*channel*/, timestamp_t /*ps*/) {
+        throw std::invalid_argument("board delays exist only on a board shared through dantagger-server");
+    }
+    virtual timestamp_t board_delay(int /*channel*/) { return 0; }
 };
 
 }  // namespace dt

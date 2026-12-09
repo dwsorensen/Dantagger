@@ -81,7 +81,8 @@ void Tagger::sync_from_backend() {
 void Tagger::exclusive(const char* what, const std::function<void()>& fn, bool allow_while_measuring) {
     if (!allow_while_measuring && engine_->demand())
         throw SettingsBusyError(std::string("stop the running measurements before: ") + what);
-    with_idle(what, fn);
+    with_idle(what, [&] { backend_->exclusive(what, allow_while_measuring, fn); });
+    if (backend_->shared()) sync_from_backend();
 }
 
 template <class F>
@@ -129,6 +130,7 @@ void Tagger::set_trigger_level(int channel, double volts) {
 
 double Tagger::trigger_level(int channel) const {
     check_channel(channel);
+    if (backend_->shared()) return backend_->current_trigger(channel);   // another client may have changed it
     return trigger_[static_cast<std::size_t>(channel - 1)];
 }
 
@@ -146,6 +148,7 @@ double Tagger::set_hysteresis(int channel, double ohms) {
 
 double Tagger::hysteresis(int channel) const {
     check_channel(channel);
+    if (backend_->shared()) return backend_->current_hysteresis(channel);
     return hysteresis_[static_cast<std::size_t>(channel - 1)];
 }
 
@@ -177,6 +180,20 @@ void Tagger::set_delay(int channel, timestamp_t ps) {
 timestamp_t Tagger::delay(int channel) const {
     check_channel(channel);
     return delay_[static_cast<std::size_t>(channel - 1)];
+}
+
+void Tagger::set_board_delay(int channel, timestamp_t ps) {
+    check_channel(channel);
+    if (!backend_->has_board_delays())
+        throw std::invalid_argument("this time tagger has no board delays (they exist on a board shared through dantagger-server)");
+    if (ps > 1'000'000'000'000 || ps < -1'000'000'000'000)
+        throw std::invalid_argument("board delay must be within +-1 s");
+    with_idle("board delay", [&] { backend_->set_board_delay(channel, ps); });
+}
+
+timestamp_t Tagger::board_delay(int channel) const {
+    check_channel(channel);
+    return backend_->board_delay(channel);
 }
 
 void Tagger::set_resolution(int factor) {
@@ -216,15 +233,18 @@ void Tagger::reset() {
         }
         deadtime_.fill(0);
         delay_.fill(0);
-        if (pulse_width_) {   // before the resolution: one GPX2 configuration if both change
+        if (pulse_width()) {   // before the resolution: one GPX2 configuration if both change
             backend_->set_pulse_width(false, kDefaultMaxPulseWidthPs);
             pulse_width_ = false;
         }
         max_pulse_width_ = kDefaultMaxPulseWidthPs;
-        if (resolution_ != 1) {
+        if (resolution() != 1) {
             backend_->set_resolution(1);
             resolution_ = 1;
         }
+        if (backend_->has_board_delays())
+            for (int c = 1; c <= kNumChannels; ++c)
+                if (backend_->board_delay(c) != 0) backend_->set_board_delay(c, 0);
         push_software_settings();
     });
 }

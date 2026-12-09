@@ -1,7 +1,7 @@
 """Builds Dantagger (CMake is not installed on the lab PC; g++ is driven directly).
 
-    python3 build.py              # Python module python/Dantagger/_dantagger*.so, tdcctl, usb_bench
-    python3 build.py --tests      # + C++ tests (host library, core), run them
+    python3 build.py              # Python module python/Dantagger/_dantagger*.so, dantagger-server, tdcctl, usb_bench
+    python3 build.py --tests      # + C++ tests (host library, core, server), run them
     python3 build.py --asan       # the C++ tests under AddressSanitizer + UBSan
     python3 build.py --bench      # + benchmarks (build/bench)
     python3 build.py --app        # + the Dantagger app (build/app/dantagger, portable copy in build/app/dist/)
@@ -249,6 +249,7 @@ def build_app(lib, base, jobs):
     dist = BUILD / "app" / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     shutil.copy2(out, dist / "dantagger")
+    shutil.copy2(BUILD / "dantagger-server", dist / "dantagger-server")
     shutil.copy2((D3XX / "libftd3xx.so").resolve(), dist / "libftd3xx.so")
     print(f"built {out.relative_to(ROOT)} (portable copy in {dist.relative_to(ROOT)}/)")
     return out
@@ -276,9 +277,14 @@ def main():
     ext_flags = base + [f"-I{PYBIND}", f"-isystem{py_inc}", "-fvisibility=hidden"]
     mod = compile_all([ROOT / "core" / "python" / "module.cpp"], "ext", ext_flags, 1)
     out = ROOT / "python" / "Dantagger" / ("_dantagger" + sysconfig.get_config_var("EXT_SUFFIX"))
-    link(lib + mod, out, ["-shared", f"-L{D3XX}", "-lftd3xx", "-pthread",
+    link(lib + mod, out, ["-shared", f"-L{D3XX}", "-lftd3xx", "-pthread", "-ldl",
                           "-Wl,-rpath,$ORIGIN/../../third_party/ftd3xx/1.1.8"])
     print(f"built {out.relative_to(ROOT)}")
+
+    # dantagger-server: keeps the board open and shares it (the app and Python connect to it).
+    srv = compile_all([ROOT / "server" / "main.cpp"], "server", base, 1)
+    link(lib + srv, BUILD / "dantagger-server", d3xx_link + ["-ldl"])
+    print("built build/dantagger-server")
 
     # tdcctl command-line tool (TDC_Firmware's, unchanged) and the USB throughput tool.
     cli = compile_all([HOST / "src" / "tdcctl_main.cpp"], "cli", base + HOST_WARN, 1)
@@ -294,9 +300,12 @@ def main():
         rtl = compile_all([HOST / "tests" / "rtl_frames.cpp"], "tests_host", tflags + HOST_WARN, 1)
         link(lib + rtl, BUILD / "rtl_frames", d3xx_link)
         core_t = compile_all([ROOT / "tests" / "cpp" / "test_core.cpp"], "tests_core", tflags, 1)
-        link(lib + core_t, BUILD / "cpp_tests", d3xx_link)
+        link(lib + core_t, BUILD / "cpp_tests", d3xx_link + ["-ldl"])
+        srv_t = compile_all([ROOT / "tests" / "cpp" / "test_server.cpp"], "tests_core", tflags, 1)
+        link(lib + srv_t, BUILD / "server_tests", d3xx_link + ["-ldl"])
         run(BUILD / "tdc_tests")
         run(BUILD / "cpp_tests")
+        run(BUILD / "server_tests")
 
     if args.asan:
         aflags = ["-std=c++17", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fPIC",
@@ -306,7 +315,7 @@ def main():
         core_t = compile_all([ROOT / "tests" / "cpp" / "test_core.cpp"], "asan_tests_core", aflags, 1)
         alink = d3xx_link + ["-fsanitize=address,undefined"]
         link(alib + host_t, BUILD / "tdc_tests_asan", alink)
-        link(alib + core_t, BUILD / "cpp_tests_asan", alink)
+        link(alib + core_t, BUILD / "cpp_tests_asan", alink + ["-ldl"])
         run(BUILD / "tdc_tests_asan")
         run(BUILD / "cpp_tests_asan")
 

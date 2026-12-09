@@ -52,22 +52,31 @@ public:
     void set_delay(int channel, timestamp_t ps);
     timestamp_t delay(int channel) const;
     void set_resolution(int factor);
-    int resolution() const { return resolution_; }
+    int resolution() const { return backend_->shared() ? backend_->current_resolution() : resolution_; }
     // Pulse-width mode (common.hpp): inputs 1 and 2 on both edges, their
     // falling edges on core channels 3 and 4 (Swabian -1 and -2), inputs 3
     // and 4 off.  Reconfigures the GPX2 (no recalibration).  Throws
     // std::invalid_argument if the backend has no such mode or the frame
     // cannot hold pulses up to `max_width_ps`.
     void set_pulse_width(bool on, timestamp_t max_width_ps = kDefaultMaxPulseWidthPs);
-    bool pulse_width() const { return pulse_width_; }
-    timestamp_t max_pulse_width() const { return max_pulse_width_; }
+    bool pulse_width() const { return backend_->shared() ? backend_->current_pulse_width() : pulse_width_; }
+    timestamp_t max_pulse_width() const {
+        return backend_->shared() && backend_->max_pulse_width() > 0 ? backend_->max_pulse_width() : max_pulse_width_;
+    }
+    // Board delay (dantagger-server): added to every tag of the board for every
+    // client, before this tagger's input delays.  Throws std::invalid_argument
+    // for a backend without them (has_board_delays()).
+    void set_board_delay(int channel, timestamp_t ps);
+    timestamp_t board_delay(int channel) const;
+    bool has_board_delays() const { return backend_->has_board_delays(); }
     void reset();   // every setting back to its default
     SettingsPolicy policy() const { return policy_; }
 
     // Runs `fn` with the backend idle (no run streaming), under the settings
     // policy: for device commands of the app (comparator, LEDs, GPX2, LVDS).
     // With `allow_while_measuring` false it refuses (SettingsBusyError) while
-    // any measurement runs; otherwise the run pauses and resumes around it.
+    // any measurement runs (on a shared board: in any client); otherwise the
+    // run pauses and resumes around it.
     void exclusive(const char* what, const std::function<void()>& fn, bool allow_while_measuring);
     // Reads the comparator values back from the backend (after commands that
     // bypassed set_trigger_level / set_hysteresis).

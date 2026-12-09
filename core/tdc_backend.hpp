@@ -63,6 +63,7 @@
 
 namespace au2ft601 {
 class D3xxTransport;
+class Transport;
 }
 namespace tdcctl {
 class Session;
@@ -147,7 +148,7 @@ public:
 
     std::string serial() const override { return serial_; }
     std::string model() const override;
-    void run(Engine& engine, const std::function<bool()>& should_stop) override;
+    void run(ChunkSink& engine, const std::function<bool()>& should_stop) override;
     double set_trigger(int channel, double volts) override;
     double set_hysteresis(int channel, double ohms) override;
     void set_resolution(int factor) override;
@@ -193,6 +194,21 @@ public:
     std::string run_setup(bool force_calibrate);
     // After a calibration made by hand: record it in the state file.
     void record_calibration(const std::string& note);
+    // The Python library's open (SetupMode::automatic) on a board that is
+    // already open (dantagger-server): with `keep_modes` false the policy's
+    // modes come back (standard resolution, pulse-width mode off) with these
+    // frame overrides and run_setup() runs as on a first open; with
+    // `keep_modes` (other clients share the board) a board that is set up is
+    // left exactly as it is.  Sets setup_action()/setup_message(); returns the message.
+    std::string automatic_setup(bool recalibrate, int ref_bits_override, int stop_bits_override, bool keep_modes);
+    // After a client of dantagger-server left the board mid-command (its
+    // exclusive section ended with its connection): STOP + STATUS, discarding
+    // stale frames, and LCLKIN off.  Throws DeviceError.
+    void recover_session();
+    // The byte transport under session() (D3XX or the simulated FPGA), for
+    // dantagger-server's tunnel: a client's own tdcctl::Session talks to the
+    // board through it while it holds the board exclusively.
+    au2ft601::Transport& transport();
     double refclk_hz() const { return refclk_hz_; }
     // The GPX2 configuration the automatic setup applies to this board.
     tdcctl::GpxConfig policy_config();

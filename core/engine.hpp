@@ -15,6 +15,7 @@
 // Virtual channels (virtual_channels.hpp) run over every block before the
 // measurements, under the same mutex: their tags are merged into the block.
 
+#include "chunk_sink.hpp"
 #include "common.hpp"
 #include "measurement.hpp"
 #include "merger.hpp"
@@ -34,7 +35,7 @@
 
 namespace dt {
 
-class Engine {
+class Engine final : public ChunkSink {
 public:
     explicit Engine(WarningLog& log);
     ~Engine();
@@ -49,7 +50,7 @@ public:
 
     // ---- backend thread ----------------------------------------------------------
     // Queues a chunk; blocks while more than the queue budget is waiting.
-    void push(RawChunk&& chunk);
+    void push(RawChunk&& chunk) override;
 
     // ---- control (any thread) ----------------------------------------------------
     // Waits until every queued chunk has been processed.
@@ -60,7 +61,7 @@ public:
     void configure(const std::array<timestamp_t, kNumChannels>& delays,
                    const std::array<timestamp_t, kNumChannels>& deadtimes);
     // Readout limit per channel (events/s) for the saturation warning; 0 = off.
-    void set_saturation_limit(double events_per_s) { saturation_limit_ = events_per_s; }
+    void set_saturation_limit(double events_per_s) override { saturation_limit_ = events_per_s; }
 
     void add(const std::shared_ptr<Measurement>& m, bool autostart);
     void remove(Measurement* m);
@@ -93,7 +94,7 @@ public:
     timestamp_t position() const { return position_.load(); }
     std::uint64_t tags_processed() const { return tags_processed_.load(); }
     std::uint64_t deadtime_dropped() const { return deadtime_dropped_.load(); }
-    WarningLog& log() { return log_; }
+    WarningLog& log() override { return log_; }
 
 private:
     void loop();

@@ -2,9 +2,12 @@
 
 #include "tdcctl/tdc_protocol.hpp"
 
-namespace app {
+namespace dt {
 
-using namespace tdcctl;
+using tdcctl::decode_record;
+using tdcctl::kChannels;
+using tdcctl::kCoarseTickNsR1;
+using tdcctl::MarkerType;
 
 namespace {
 constexpr double kSampleEveryNs = 50e6;   // 50 ms between rate samples
@@ -30,7 +33,7 @@ void RateMonitor::reset_totals() {
     have_time_ = false;
 }
 
-void RateMonitor::run_started(const dt::RunInfo& info) {
+void RateMonitor::run_started(const RunInfo& info) {
     std::lock_guard<std::mutex> lock(mutex_);
     tick_ns_ = info.coarse_tick_ns > 0 ? info.coarse_tick_ns : kCoarseTickNsR1;
     snap_.active = true;
@@ -83,11 +86,11 @@ void RateMonitor::records(const std::uint64_t* raw, std::size_t n) {
     }
 }
 
-void RateMonitor::run_ended(const dt::RunEnd& end) {
+void RateMonitor::run_ended(const RunEnd& end) {
     std::lock_guard<std::mutex> lock(mutex_);
     snap_.active = false;
     // OVERFLOW markers saturate at 4095 each; the FPGA's own count is exact.
     if (end.fpga_dropped > marked_this_run_) snap_.dropped += end.fpga_dropped - marked_this_run_;
 }
 
-}  // namespace app
+}  // namespace dt

@@ -55,7 +55,7 @@ public:
 
     std::string serial() const override { return "FILE"; }
     std::string model() const override { return "Dantagger saved tag stream"; }
-    void run(Engine& engine, const std::function<bool()>& should_stop) override;
+    void run(ChunkSink& engine, const std::function<bool()>& should_stop) override;
     double set_trigger(int channel, double) override { return current_trigger(channel); }
     double set_hysteresis(int channel, double) override { return current_hysteresis(channel); }
     void set_resolution(int) override {}

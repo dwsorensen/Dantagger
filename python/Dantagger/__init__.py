@@ -11,6 +11,14 @@ library that the SDE measurement scripts use, running on the TDC board
     print(cr.getData())
     TimeTagger.freeTimeTagger(tagger)
 
+The board is shared: ``createTimeTagger()`` connects to dantagger-server (and
+starts it if it is not running), which keeps the board open for the Dantagger
+app and any number of scripts at once.  Each script has its own measurements,
+input delays, dead times and virtual channels; trigger levels, hysteresis,
+resolution, pulse-width mode and the board delays (``setDelayHardware``) are
+the board's and apply to everyone.  A change another program makes while a
+measurement runs is announced with a banner.
+
 Differences from Swabian (see README.md): channels are 1-4; falling edges
 (channels -1 and -2) exist in pulse-width mode (``tagger.setPulseWidthMode(True)``,
 which turns inputs 3 and 4 off); otherwise negative channel numbers are mapped to
@@ -163,6 +171,7 @@ _TITLES = {
     "device": "DANTAGGER DEVICE FAILURE",
     "stream_full": "DANTAGGER: TimeTagStream BUFFER FULL, TAGS DISCARDED",
     "late": "DANTAGGER: TAGS ARRIVED LATE, THEIR TIMES WERE MOVED",
+    "shared": "DANTAGGER: ANOTHER PROGRAM CHANGED THE BOARD DURING A MEASUREMENT",
 }
 
 _open_taggers = weakref.WeakSet()
@@ -175,7 +184,7 @@ def _pump(tagger):
         return
     for kind, text in items:
         if kind in _TITLES:
-            _banner(_TITLES[kind], text, "!" if kind in ("overflow", "saturation", "device", "late") else "#")
+            _banner(_TITLES[kind], text, "!" if kind in ("overflow", "saturation", "device", "late", "shared") else "#")
         else:
             _note(text)
 
@@ -346,18 +355,22 @@ class TimeTagger:
         return int(self._t.deadtime(_channel(channel, "channel", self)))
 
     def _apply_delay(self, c):
-        self._t.set_delay(c, self._sw_delay[c] + self._hw_delay[c])
+        hw = 0 if self._t.has_board_delays() else self._hw_delay[c]
+        self._t.set_delay(c, self._sw_delay[c] + hw)
 
     def setInputDelay(self, channel, delay):
-        """Input delay in ps (applied in software, exactly; any sign).  In pulse-width mode each edge
-        (1 and -1) has its own delay, as in the Swabian library."""
+        """Input delay in ps (applied in software, exactly; any sign), for this script only.  In
+        pulse-width mode each edge (1 and -1) has its own delay, as in the Swabian library.
+        On the shared board a board delay (setDelayHardware) comes on top of it."""
         c = _channel(channel, "channel", self)
-        self._sw_delay[c], self._hw_delay[c] = _ps(delay, "delay"), 0
+        self._sw_delay[c] = _ps(delay, "delay")
+        if not self._t.has_board_delays():
+            self._hw_delay[c] = 0
         self._apply_delay(c)
 
     def getInputDelay(self, channel):
         c = _channel(channel, "channel", self)
-        return self._sw_delay[c] + self._hw_delay[c]
+        return self._sw_delay[c] + (0 if self._t.has_board_delays() else self._hw_delay[c])
 
     def setDelaySoftware(self, channel, delay):
         c = _channel(channel, "channel", self)
@@ -368,13 +381,20 @@ class TimeTagger:
         return self._sw_delay[_channel(channel, "channel", self)]
 
     def setDelayHardware(self, channel, delay):
-        """The board has no hardware delay; this adds to the software delay."""
+        """Board delay in ps: on the shared board (createTimeTagger) dantagger-server adds it to every
+        tag of the channel, for EVERY program using the board (the FPGA has no delay line; nothing
+        changes in the firmware).  Simulated and replay taggers add it to this tagger's software delay."""
         c = _channel(channel, "channel", self)
-        self._hw_delay[c] = _ps(delay, "delay")
-        self._apply_delay(c)
+        d = _ps(delay, "delay")
+        if self._t.has_board_delays():
+            self._t.set_board_delay(c, d)
+        else:
+            self._hw_delay[c] = d
+            self._apply_delay(c)
 
     def getDelayHardware(self, channel):
-        return self._hw_delay[_channel(channel, "channel", self)]
+        c = _channel(channel, "channel", self)
+        return int(self._t.board_delay(c)) if self._t.has_board_delays() else self._hw_delay[c]
 
     # -- Dantagger-only ------------------------------------------------------
     def setHysteresis(self, channel, value):
@@ -453,12 +473,19 @@ class TimeTagger:
         return json.dumps({
             "serial": self.getSerial(), "model": self.getModel(),
             "channels": {c: {"trigger_level": self._t.trigger_level(abs(c)), "hysteresis_ohm": self._t.hysteresis(abs(c)),
-                             "deadtime": self.getDeadtime(c), "delay": self.getInputDelay(c)}
+                             "deadtime": self.getDeadtime(c), "delay": self.getInputDelay(c),
+                             "board_delay": self.getDelayHardware(c)}
                          for c in self.getChannelList()},
+            "shared_by": self._t.server_socket(),
             "high_resolution": self._t.resolution(),
             "pulse_width_mode": self.getPulseWidthMode(),
             "max_pulse_width": self.getMaxPulseWidth(),
         })
+
+    def getServerClients(self):
+        """Dantagger: the programs connected to dantagger-server (dicts: id, name, pid, measuring, me);
+        [] for a tagger that does not use the server."""
+        return list(self._t.server_clients())
 
     def getOverflows(self):
         """Dantagger: events lost in FPGA overflows since the board was opened."""
@@ -489,12 +516,21 @@ def _frame():
 
 
 def createTimeTagger(serial="", resolution=Resolution.Standard, *, simulate=None, recalibrate=False,
-                     frame=None, state_dir=""):
-    """Opens the TDC board.  The first open after the board is plugged in
-    configures the TDC-GPX2 and calibrates the LVDS link (~1-2 s); later opens
-    find it configured and calibrated and skip that.  Opening changes no
-    setting: trigger levels and hysteresis are read back from the board
-    (``reset()`` applies the defaults, 0.010 V and 1000 ohm).
+                     frame=None, state_dir="", server=None, direct=None):
+    """Opens the TDC board through dantagger-server, which keeps it open and
+    shares it with the Dantagger app and other scripts (started here if it is
+    not running; its log: ~/.local/state/dantagger/server.log).  The first open
+    after the board is plugged in configures the TDC-GPX2 and calibrates the
+    LVDS link (~1-2 s); later opens find it configured and calibrated and skip
+    that.  While other programs use the board, a board that is set up is left
+    exactly as it is (their resolution / pulse-width mode stay).  Opening
+    changes no comparator setting: trigger levels and hysteresis are read back
+    from the board (``reset()`` applies the defaults, 0.010 V and 1000 ohm).
+
+    server: the server's socket (default: env DANTAGGER_SERVER, else
+    $XDG_RUNTIME_DIR/dantagger/board.sock).
+    direct: True opens the board in this process without the server (nobody
+    else can use it meanwhile; also env DANTAGGER_DIRECT=1).
 
     simulate: None (env DANTAGGER_SIMULATE), True/'signals' (synthetic signals,
     no hardware) or 'fpga' (the protocol-level simulated FPGA).
@@ -517,11 +553,16 @@ def createTimeTagger(serial="", resolution=Resolution.Standard, *, simulate=None
             raise RuntimeError(f"the TDC board {other.getSerial()} is already open in this process; "
                                "call freeTimeTagger() on it first")
     recalibrate = recalibrate or os.environ.get("DANTAGGER_RECALIBRATE", "") == "1"
+    if direct is None:
+        direct = os.environ.get("DANTAGGER_DIRECT", "") == "1"
     ref_bits, stop_bits = frame or _frame()
+    script = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "interactive"
     core = _core.open_tdc(serial=str(serial or ""), simulate_fpga=(mode == "fpga"), recalibrate=recalibrate,
-                          ref_bits=ref_bits, stop_bits=stop_bits, state_dir=state_dir)
+                          ref_bits=ref_bits, stop_bits=stop_bits, state_dir=state_dir, direct=bool(direct),
+                          socket=str(server or ""), client_name=f"Python {script}")
     tagger = TimeTagger(core)
-    _note(f"TDC board {core.serial()}: {core.setup_message()}")
+    via = f" (shared through dantagger-server, {core.server_socket()})" if core.shared() and mode != "fpga" else ""
+    _note(f"TDC board {core.serial()}{via}: {core.setup_message()}")
     return tagger
 
 

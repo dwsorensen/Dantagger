@@ -289,8 +289,9 @@ TdcBackend::TdcBackend(const TdcOptions& options)
             serial_ = options.serial;
         }
         const std::string busy_hint =
-            ". Only one program can use the TDC board at a time: close the other one (the Dantagger app, or a Python "
-            "script using Dantagger) and try again.";
+            ". Only one program can open the TDC board: normally that is dantagger-server, which shares it with the "
+            "Dantagger app and Python scripts. Is a second server, tdcctl, usb_bench or an old Dantagger running? "
+            "Close it and try again.";
         for (const auto& d : devices)
             if (d.serial == serial_ && (d.flags & kFtFlagsOpened) != 0)
                 throw DeviceError("the TDC board (FT601 " + serial_ + ") is busy: another program has it open" + busy_hint);
@@ -484,6 +485,41 @@ std::string TdcBackend::run_setup(bool force_calibrate) {
     return message;
 }
 
+std::string TdcBackend::automatic_setup(bool recalibrate, int ref_bits_override, int stop_bits_override, bool keep_modes) {
+    if (keep_modes && !recalibrate && set_up()) {
+        setup_action_ = "skipped";
+        setup_message_ = "the board is shared with other programs and already set up: left as it is";
+        return setup_message_;
+    }
+    if (!keep_modes) {
+        high_resolution_ = 0;
+        channel_combine_ = 0;
+        max_pulse_width_ps_ = kDefaultMaxPulseWidthPs;
+        ref_override_ = ref_bits_override;
+        stop_override_ = stop_bits_override;
+    }
+    const auto first = run_setup(recalibrate);
+    setup_message_ = setup_action_ == "calibrated" ? "first open since the board was plugged in: " + first : first;
+    return setup_message_;
+}
+
+void TdcBackend::recover_session() {
+    if (!open_) throw DeviceError("the TDC board is closed");
+    try {
+        const auto sync = session_->sync();
+        note_response(sync.status);
+        lclkin_off();
+    } catch (const tdcctl::SessionError& e) {
+        throw DeviceError(std::string("the TDC board did not recover: ") + e.what());
+    }
+}
+
+au2ft601::Transport& TdcBackend::transport() {
+    if (fake_) return *fake_;
+    if (!d3xx_) throw DeviceError("the TDC board is closed");
+    return *d3xx_;
+}
+
 void TdcBackend::lifecycle(const TdcOptions& options) {
     if (options.setup == SetupMode::none) {
         lclkin_off();
@@ -661,7 +697,7 @@ void TdcBackend::flush_taps(bool final_flush) {
 // ---------------------------------------------------------------------------
 // Streaming
 // ---------------------------------------------------------------------------
-void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
+void TdcBackend::run(ChunkSink& engine, const std::function<bool()>& should_stop) {
     if (!open_) throw DeviceError("the TDC board is closed");
     const auto st = refresh();
     if (!st.gpx.verified() || !st.gpx.measuring() || !st.lvds.format_valid)

@@ -86,7 +86,7 @@ public:
     const std::string& error() const { return error_; }
     std::uint64_t data_version() const { return data_version_; }
     double capture_s() const { return static_cast<double>(capture_ps_) * 1e-12; }
-    std::shared_ptr<dt::StreamRecorder> recorder() const { return recorder_; }
+    std::shared_ptr<dt::Recording> recorder() const { return recorder_; }
     // Key numbers of the shown data (self-test and the sidebar).
     virtual std::map<std::string, double> metrics() const { return {}; }
     // Key of the panel's CSV button (self-test: ui::g_force_csv).
@@ -140,9 +140,8 @@ private:
     std::shared_ptr<dt::Tagger> tagger_;         // the tagger m_ is registered with (live or a file replay)
     dt::FileBackend* file_backend_{nullptr};     // of tagger_ when it replays a file
     std::shared_ptr<dt::Measurement> m_;
-    std::shared_ptr<dt::StreamRecorder> recorder_;
-    dt::TdcBackend* rec_backend_{nullptr};
-    std::shared_ptr<dt::Tagger> rec_tagger_;     // keeps rec_backend_ alive while recording
+    std::shared_ptr<dt::Recording> recorder_;    // run by dantagger-server
+    std::shared_ptr<dt::Tagger> rec_tagger_;     // keeps the connection the recording runs on alive
     std::uint64_t generation_{0};
     bool running_{false};
     std::chrono::steady_clock::time_point last_pull_{};

@@ -2,6 +2,8 @@
 
 #include "config.hpp"
 
+#include "server.hpp"
+#include "sim_signals.hpp"
 #include "tdcctl/fake_fpga.hpp"
 
 #include <algorithm>
@@ -26,61 +28,37 @@ std::string clock_now() {
     return buf;
 }
 
-// Signals of the simulated board (--simulate): a 1 MHz pulsed laser on
-// channel 4, two detectors clicking on 10 % and 8 % of its pulses 31.55 and
-// 31.75 ns later (25 / 35 ps jitter, 300 /s dark counts) on channels 1 and 2,
-// 50 kHz Poisson on channel 3.  A channel's comparator matters: no pulses
-// above the trigger once it exceeds the pulse height, and noise chatter when
-// the trigger sits within a few mV of the baseline (so a trigger scan looks
-// like one on the bench).  In pulse-width mode (GPX2 CHANNEL_COMBINE 2)
-// inputs 1 and 2 also give their falling edges, 12.5 ns (+-15 ps) and 8 ns
-// (+-20 ps) after the rising ones, on GPX2 channels 3 and 4; inputs 3 and 4
-// are off (the simulated FPGA holds each rising edge until its fall is in).
-struct SimSignals {
-    tdcctl::FakeFpga* fake;
-    std::shared_ptr<std::mt19937_64> rng{std::make_shared<std::mt19937_64>(2026)};
-
-    void operator()(std::uint64_t t0, std::uint64_t t1, std::vector<std::pair<std::uint64_t, int>>& out) const {
-        static const double amplitude[4] = {0.6, 0.6, 1.0, 0.8};
-        double trig[4];
-        for (int c = 0; c < 4; ++c) trig[c] = tdcctl::threshold_volts(fake->dac[static_cast<std::size_t>(c)]);
-        auto armed = [&](int c) { return trig[c] < amplitude[c]; };
-        std::normal_distribution<double> gauss(0.0, 1.0);
-        std::uniform_real_distribution<double> uni(0.0, 1.0);
-        auto& r = *rng;
-        const std::uint64_t period = 1'000'000;
-        for (std::uint64_t k = (t0 + period - 1) / period; k * period < t1; ++k) {
-            const double laser = static_cast<double>(k * period) + 3.0 * gauss(r);
-            if (armed(3)) out.emplace_back(static_cast<std::uint64_t>(laser), 3);
-            if (armed(0) && uni(r) < 0.10) out.emplace_back(static_cast<std::uint64_t>(laser + 31'550 + 25.0 * gauss(r)), 0);
-            if (armed(1) && uni(r) < 0.08) out.emplace_back(static_cast<std::uint64_t>(laser + 31'750 + 35.0 * gauss(r)), 1);
-        }
-        auto poisson = [&](int c, double hz) {
-            std::exponential_distribution<double> gap(hz * 1e-12);
-            for (double t = static_cast<double>(t0) + gap(r); t < static_cast<double>(t1); t += gap(r))
-                out.emplace_back(static_cast<std::uint64_t>(t), c);
-        };
-        if (armed(2)) poisson(2, 50'000);
-        for (int c = 0; c < 2; ++c)
-            if (armed(c)) poisson(c, 300);
-        for (int c = 0; c < 4; ++c)
-            if (std::fabs(trig[c]) < 0.004) poisson(c, 200'000);   // chatter on the baseline noise
-        if (((fake->gpx_written[1] >> 4U) & 3U) == static_cast<unsigned>(dt::kPulseWidthCombine)) {
-            static const double width[2] = {12'500, 8'000}, spread[2] = {15, 20};
-            std::vector<std::pair<std::uint64_t, int>> edges;
-            for (const auto& [t, c] : out) {
-                if (c >= 2) continue;   // inputs 3 and 4 are off
-                edges.emplace_back(t, c);
-                edges.emplace_back(t + static_cast<std::uint64_t>(std::max(0.0, width[c] + spread[c] * gauss(r))), c + 2);
-            }
-            out.swap(edges);
-        }
-    }
-};
 
 }  // namespace
 
-Device::Device(Options options) : options_(std::move(options)), rates_(std::make_shared<RateMonitor>()) {
+RateView::Snapshot RateView::snapshot() {
+    std::lock_guard<std::mutex> lock(mu_);
+    Snapshot s = source_ ? source_() : Snapshot{};
+    if (s.runs < base_.runs || s.fpga_seconds < base_.fpga_seconds) base_ = Snapshot{};   // the server restarted
+    for (std::size_t c = 0; c < s.events.size(); ++c) s.events[c] -= std::min(s.events[c], base_.events[c]);
+    s.dropped -= std::min(s.dropped, base_.dropped);
+    s.fpga_seconds -= base_.fpga_seconds;
+    s.runs -= base_.runs;
+    return s;
+}
+
+void RateView::reset_totals() {
+    std::lock_guard<std::mutex> lock(mu_);
+    base_ = source_ ? source_() : Snapshot{};
+    if (base_.active && base_.runs > 0) --base_.runs;   // the run in progress still counts
+}
+
+void RateView::set_source(std::function<Snapshot()> source) {
+    std::lock_guard<std::mutex> lock(mu_);
+    source_ = std::move(source);
+    base_ = Snapshot{};
+    if (source_) {   // totals since this app connected
+        base_ = source_();
+        if (base_.active && base_.runs > 0) --base_.runs;
+    }
+}
+
+Device::Device(Options options) : options_(std::move(options)) {
     channels_path_ = config_dir() + "/channels.ini";
     load_channels();
     thread_ = std::thread([this] { worker(); });
@@ -103,7 +81,7 @@ std::shared_ptr<dt::Tagger> Device::tagger() {
     return tagger_;
 }
 
-dt::TdcBackend* Device::backend() {
+dt::RemoteBackend* Device::backend() {
     std::lock_guard<std::mutex> lock(tagger_mu_);
     return backend_;
 }
@@ -114,6 +92,7 @@ void Device::log(Level level, const std::string& text) {
 }
 
 std::vector<LogLine> Device::take_log() {
+    adopt_if_changed_elsewhere();
     if (auto t = tagger()) {
         for (auto& [kind, text] : t->log().take()) log(kind == "overflow" || kind == "device" ? Level::error : Level::warn, text);
     }
@@ -187,9 +166,9 @@ void Device::worker() {
             last_poll = std::chrono::steady_clock::now();
             if (!t->engine().demand() && error.empty()) {
                 try {
-                    t->exclusive("status", [&] { backend_->note_response(backend_->session().status()); }, false);
+                    if (auto* b = backend()) b->refresh_status();   // the server reads it only when nobody streams
                 } catch (const std::exception&) {
-                    // a measurement started meanwhile: next time
+                    // lost the server: the connection event says so
                 }
                 post_state();
             }
@@ -198,10 +177,11 @@ void Device::worker() {
 }
 
 void Device::post_state() {
-    dt::TdcBackend* b = backend();
+    dt::RemoteBackend* b = backend();
     std::lock_guard<std::mutex> lock(mutex_);
     if (!b) return;
-    const auto st = b->last_status();
+    const auto bs = b->state();
+    const auto& st = bs.status;
     view_.state = st;
     ++view_.state_seq;
     view_.set_up = b->set_up();
@@ -210,14 +190,12 @@ void Device::post_state() {
     view_.records = dt::describe_records(st, b->compact_mode());
     view_.pulse_width = ((st.gpx.written[1] >> 4U) & 3U) == static_cast<unsigned>(dt::kPulseWidthCombine);
     view_.max_pulse_width_ps = b->max_pulse_width();
-    try {
-        const auto policy = b->policy_config().bytes();
-        view_.policy_frame = st.gpx.written == policy;
-        view_.policy_text = tdcctl::describe_gpx_config(policy);
-    } catch (const std::exception& e) {
-        view_.policy_frame = false;
-        view_.policy_text = e.what();
-    }
+    std::string policy_text;
+    const auto policy = b->policy_bytes(&policy_text);
+    view_.policy_frame = policy && st.gpx.written == *policy;
+    view_.policy_text = policy_text;
+    view_.board_delay_ps = bs.board_delay;
+    view_.other_clients = bs.clients > 0 ? static_cast<int>(bs.clients) - 1 : 0;
     bool differs = false;
     for (int c = 0; c < dt::kNumChannels; ++c) {
         const auto i = static_cast<std::size_t>(c);
@@ -257,22 +235,34 @@ void Device::apply_software_settings(dt::Tagger& t) {
 void Device::do_connect() {
     if (tagger()) do_disconnect("");
     try {
+        // Connecting changes nothing on the board (user, 2026-10-22): the server
+        // opens it with SetupMode::none, and so does the app's own simulated one.
+        dt::RemoteOptions o;
+        o.client_name = "Dantagger app";
         if (options_.simulate) {
-            auto& f = dt::TdcBackend::simulated_fpga();
-            f.realtime = true;
-            f.latency_jitter_ps = 300'000;
-            f.event_source = SimSignals{&f};
+            dt::use_simulated_signals(dt::TdcBackend::simulated_fpga());
+            dt::ServerOptions so;
+            so.board.simulate_fpga = true;
+            so.board.state_dir = options_.state_dir;
+            so.ring_bytes = 64u << 20;
+            so.quiet = true;
+            o.socket_path = dt::Server::start_in_process("app-simulated:" + options_.state_dir, so);
+            o.spawn = false;
+        } else {
+            o.socket_path = options_.server;
+            o.serial = options_.serial;
+            if (!options_.serial.empty()) o.server_args = {"--serial", options_.serial};
+            if (!options_.state_dir.empty()) {
+                o.server_args.push_back("--state-dir");
+                o.server_args.push_back(options_.state_dir);
+            }
         }
-        dt::TdcOptions o;
-        o.serial = options_.serial;
-        o.simulate_fpga = options_.simulate;
-        o.setup = dt::SetupMode::none;   // connecting changes nothing on the board (user, 2026-10-22)
-        o.state_dir = options_.state_dir;
-        auto backend = std::make_unique<dt::TdcBackend>(o);
-        dt::TdcBackend* raw = backend.get();
+        auto backend = std::make_unique<dt::RemoteBackend>(o);
+        dt::RemoteBackend* raw = backend.get();
+        raw->set_event_handler([this](const dt::RemoteEvent& e) { on_remote_event(e); });
         auto t = std::make_shared<dt::Tagger>(std::move(backend), dt::SettingsPolicy::restart);
         apply_software_settings(*t);
-        raw->add_tap(rates_);
+        rates_.set_source([raw] { return raw->rates(); });
         {
             std::lock_guard<std::mutex> lock(tagger_mu_);
             tagger_ = t;
@@ -284,13 +274,18 @@ void Device::do_connect() {
             view_.connecting = false;
             ++view_.generation;
             view_.serial = raw->serial();
-            view_.link_text = (options_.simulate ? std::string("simulated FPGA") : "FT601 " + raw->serial()) +
+            view_.link_text = (raw->simulated() ? std::string("simulated FPGA") : "FT601 " + raw->serial()) +
                               " · USB " + raw->usb_speed();
+            view_.server = options_.simulate ? std::string("in this app (simulated)") : raw->socket_path();
             view_.error.clear();
         }
         post_state();
         const auto v = view();
-        log(Level::ok, "connected to " + v.link_text + ", " + v.release + "; " + raw->setup_message());
+        log(Level::ok, "connected to " + v.link_text + ", " + v.release + " through dantagger-server (" + v.server +
+                           "); " + raw->board_setup_message());
+        if (v.other_clients > 0)
+            log(Level::info, std::to_string(v.other_clients) + " other program(s) share the board: their settings "
+                             "changes reach the board for everyone (the app's input delays and dead times stay its own)");
         if (!raw->usb_note().empty())
             log(raw->usb_note().find("refused") == std::string::npos ? Level::info : Level::warn, "USB: " + raw->usb_note());
         for (const auto& note : raw->open_notes()) log(Level::warn, "on connect: " + note);
@@ -308,16 +303,15 @@ void Device::do_connect() {
 
 void Device::do_disconnect(const std::string& why) {
     std::shared_ptr<dt::Tagger> t;
-    dt::TdcBackend* b = nullptr;
     {
         std::lock_guard<std::mutex> lock(tagger_mu_);
         t = std::move(tagger_);
-        b = backend_;
         tagger_.reset();
         backend_ = nullptr;
     }
+    rates_.set_source({});
     if (t) {
-        if (b) b->remove_tap(rates_.get());
+        if (auto* b = dynamic_cast<dt::RemoteBackend*>(&t->backend())) b->set_event_handler({});
         try {
             t->close();
         } catch (const std::exception&) {
@@ -714,7 +708,7 @@ void Device::apply_saved_comparator() {
 
 void Device::apply_saved_comparator_if_differs() {
     auto t = tagger();
-    dt::TdcBackend* b = backend();
+    dt::RemoteBackend* b = backend();
     if (!t || !b) return;
     ChannelSettings ch;
     {
@@ -758,6 +752,65 @@ void Device::adopt_board_comparator() {
     }
     save_channels();
     log(Level::info, "kept the board's trigger levels and hysteresis (now the saved values)");
+}
+
+bool Device::set_board_delay(int channel, std::int64_t ps) {
+    return submit("board delay " + std::to_string(channel), [this, channel, ps] {
+        auto t = tagger();
+        if (!t) throw std::runtime_error("not connected");
+        t->set_board_delay(channel, ps);   // restart policy: running measurements pause and resume
+        post_state();
+        log(Level::ok, "board delay " + std::to_string(channel) + " = " + std::to_string(ps) +
+                           " ps (for every program on the board)");
+    });
+}
+
+void Device::on_remote_event(const dt::RemoteEvent& e) {
+    // The connection's thread: no requests to the server from here (their
+    // replies would come on this very thread).
+    switch (e.kind) {
+    case dt::RemoteEvent::Kind::board_state:
+        if (!e.mine && !e.what.empty()) {
+            log(Level::info, "another program changed the board: " + e.what);
+            adopt_pending_ = true;
+        }
+        post_state();
+        break;
+    case dt::RemoteEvent::Kind::log:
+        log(e.level == 3 ? Level::error : e.level == 2 ? Level::warn : Level::info, "server: " + e.text);
+        break;
+    case dt::RemoteEvent::Kind::disconnected: {
+        bool connected;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            connected = view_.connected;
+            if (connected) view_.error = e.text;
+        }
+        if (connected) {
+            log(Level::error, e.text + ": connect again (the server restarts if needed)");
+            submit("disconnecting", [this] { do_disconnect("disconnected (the server went away)"); }, false);
+        }
+        break;
+    }
+    }
+}
+
+void Device::adopt_if_changed_elsewhere() {
+    if (!adopt_pending_.exchange(false)) return;
+    const auto v = view();
+    if (!v.state || !v.comparator_differs) return;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (int c = 0; c < dt::kNumChannels; ++c) {
+            const auto i = static_cast<std::size_t>(c);
+            channels_.trigger_v[i] = tdcctl::threshold_volts(v.state->board.dac_codes[i]);
+            channels_.hysteresis_ohm[i] = tdcctl::wiper_ohms(v.state->board.wiper(c));
+        }
+        view_.comparator_differs = false;
+    }
+    save_channels();
+    log(Level::info, "another program set the trigger levels / hysteresis: the app keeps the board's values as its "
+                     "saved ones (it will not put its old ones back)");
 }
 
 }  // namespace app
