@@ -200,7 +200,8 @@ std::string pulse_width_problem(const tdcctl::Response& st, double refclk_hz, ti
 
 std::string release_name(std::uint32_t design_version) {
     char buf[96];
-    if (design_version == tdcctl::kDesignVersionR3) std::snprintf(buf, sizeof buf, "Release 3 (design 0x%08X)", design_version);
+    if (design_version == tdcctl::kDesignVersionR4) std::snprintf(buf, sizeof buf, "Release 4 (design 0x%08X)", design_version);
+    else if (design_version == tdcctl::kDesignVersionR3) std::snprintf(buf, sizeof buf, "Release 3 (design 0x%08X)", design_version);
     else if (design_version == tdcctl::kDesignVersionR2) std::snprintf(buf, sizeof buf, "Release 2 (design 0x%08X)", design_version);
     else if (design_version == tdcctl::kDesignVersionR1) std::snprintf(buf, sizeof buf, "Release 1 (design 0x%08X)", design_version);
     else std::snprintf(buf, sizeof buf, "unknown design 0x%08X", design_version);
@@ -340,7 +341,20 @@ TdcBackend::TdcBackend(const TdcOptions& options)
         session_ = std::make_unique<tdcctl::Session>(*d3xx_, tdcctl::SessionOptions{}, first_txn);
     }
     try {
-        note_response(session_->sync().status);   // ends a run an earlier process left behind
+        const auto sync = session_->sync();   // ends a run an earlier process left behind
+        note_response(sync.status);
+        open_notes_.clear();
+        if (sync.status.fault_bits != 0)
+            open_notes_.push_back("the FPGA reports, since its last reset: " + tdcctl::describe_faults(sync.status.fault_bits));
+        if (sync.stale_frames != 0)
+            open_notes_.push_back(std::to_string(sync.stale_frames) + " frames were waiting from before (a run still "
+                                  "streaming, or late answers) and were discarded; the STOP ended any run");
+        if (sync.discarded_bytes != 0)
+            open_notes_.push_back(std::to_string(sync.discarded_bytes) + " bytes that were not frames were discarded");
+        if (sync.attempts > 1)
+            open_notes_.push_back("the board answered STOP only at attempt " + std::to_string(sync.attempts));
+        if (const auto stalls = tdcctl::describe_stalls(sync.status.stall); !stalls.empty())
+            open_notes_.push_back(stalls);
         lifecycle(options);
     } catch (...) {
         session_.reset();
@@ -816,8 +830,18 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
             }
         in_run_ = false;
     }
-    lclk.off();
-    refresh();
+    const bool failed = !result.pass || !decode_error.empty();
+    // After a failure the board may not answer these either; their error must
+    // not replace the run's own (2026-12-08: a failed run was reported only as
+    // "no response ... within 3000 ms" from the STATUS that switches LCLKIN off).
+    std::string cleanup_error;
+    try {
+        lclk.off();
+        refresh();
+    } catch (const std::exception& e) {
+        if (!failed) throw;
+        cleanup_error = e.what();
+    }
     if (result.final_response) {
         const std::uint64_t fpga_dropped = result.final_response->stream.dropped;
         const std::uint64_t marked = decoder_.stats().dropped - dropped_before;
@@ -831,8 +855,17 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
         engine.log().push("compact", std::to_string(result.compact_invalid) +
                                          " events had a stop result the compact format cannot carry (>= 258048) and "
                                          "were dropped by the FPGA: LVDS sampling errors? (recalibrate)");
-    if (!decode_error.empty()) throw DeviceError("bad record stream from the TDC board: " + decode_error);
-    if (!result.pass) throw DeviceError("streaming from the TDC board failed: " + result.failure);
+    if (failed) {
+        char when[96];
+        std::snprintf(when, sizeof when, " (after %.1f s, %llu DATA frames)", result.seconds,
+                      static_cast<unsigned long long>(result.frames));
+        std::string text = !decode_error.empty() ? "bad record stream from the TDC board" + std::string(when) + ": " + decode_error
+                                                 : "streaming from the TDC board failed" + std::string(when) + ": " + result.failure;
+        if (!decode_error.empty() && !result.failure.empty()) text += "; the run also failed: " + result.failure;
+        if (!result.recovery.empty()) text += ". Then " + result.recovery;
+        if (!cleanup_error.empty()) text += ". Then switching LCLKIN off failed: " + cleanup_error;
+        throw DeviceError(text);
+    }
 }
 
 }  // namespace dt

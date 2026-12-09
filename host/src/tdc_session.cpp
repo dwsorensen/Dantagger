@@ -25,6 +25,35 @@ au2ft601::FrameType frame_type(const Frame& frame) {
     return static_cast<au2ft601::FrameType>(static_cast<std::uint16_t>(frame[10] | (frame[11] << 8U)));
 }
 
+std::string hex64(std::uint64_t value) {
+    char text[24];
+    std::snprintf(text, sizeof(text), "0x%llX", static_cast<unsigned long long>(value));
+    return text;
+}
+
+std::string seconds_text(double s) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f s", s);
+    return text;
+}
+
+// The opcode of a command frame we wrote ("STATUS"), for messages.
+std::string command_name(const Frame& command) {
+    au2ft601::FrameHeader h;
+    std::string error;
+    if (!au2ft601::decode_frame(command, h, error)) return "the command";
+    return opcode_name(h.pattern_or_opcode);
+}
+
+// Advice when the board sent nothing back although it took the command
+// (2026-12-08, the user's board: after a hang mid-measurement neither
+// disconnecting the inputs nor the Au reset button helped; replugging the
+// Ft+ USB cable did).
+const char* kSilentAdvice =
+    ". The FT601 (the board's USB chip) took the command, but nothing came back: the USB link or the FT601 is not "
+    "passing data, or the FPGA is not running the TDC image. If it persists, unplug and replug the Ft+ USB cable (the "
+    "FPGA's reset button does not reset the FT601)";
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -124,18 +153,63 @@ std::vector<Frame> Session::read_transport(std::uint32_t timeout_ms, std::size_t
     if (read_buffer_.size() < max_bytes) read_buffer_.resize(max_bytes);
     const auto io = transport_.read(read_buffer_.data(), max_bytes, timeout_ms);
     if (io.bytes > max_bytes) throw SessionError("transport reported reading more bytes than requested");
+    if (io.bytes != 0) {
+        bytes_read_ += io.bytes;
+        last_bytes_at_ = Clock::now();
+        any_bytes_ = true;
+    }
     auto frames = scanner_.feed(read_buffer_.data(), io.bytes);
     if (io.status == au2ft601::IoStatus::error)
         throw SessionError("read failed: " + (io.detail.empty() ? std::string("transport error") : io.detail));
     return frames;
 }
 
-std::optional<Response> Session::await_response(std::uint64_t transaction, std::uint32_t timeout_ms) {
+Session::WaitLog Session::begin_wait() const {
+    WaitLog log;
+    log.bytes_before = bytes_read_;
+    log.discarded_before = scanner_.discarded_bytes();
+    return log;
+}
+
+std::string Session::last_bytes_text() const {
+    if (!any_bytes_) return "nothing has arrived since the board was opened";
+    return "the last bytes arrived " + seconds_text(seconds_since(last_bytes_at_)) + " ago";
+}
+
+bool Session::nothing_arrived(const WaitLog& log) const {
+    return bytes_read_ == log.bytes_before && log.data_frames == 0 && log.other_responses == 0 && log.other_frames == 0;
+}
+
+std::string Session::describe_wait(const WaitLog& log) const {
+    const std::uint64_t bytes = bytes_read_ - log.bytes_before;
+    if (nothing_arrived(log)) return "nothing at all arrived from the board (" + last_bytes_text() + ")";
+    std::vector<std::string> parts;
+    if (log.data_frames != 0)
+        parts.push_back(std::to_string(log.data_frames) + " DATA frame" + (log.data_frames == 1 ? "" : "s") + " of run " +
+                        hex64(log.data_run) + " arrived (the last: sequence " + std::to_string(log.data_sequence) +
+                        "), so the FPGA is still streaming that run and has not acted on the command");
+    if (log.other_responses != 0)
+        parts.push_back(std::to_string(log.other_responses) + " response" + (log.other_responses == 1 ? "" : "s") +
+                        " to other commands arrived (the last: " + opcode_name(log.other_opcode) + ", transaction " +
+                        hex64(log.other_transaction) + "), so answers are late or out of step");
+    if (log.other_frames != 0)
+        parts.push_back(std::to_string(log.other_frames) + " other frame" + (log.other_frames == 1 ? "" : "s") +
+                        " arrived (not a response this host can decode)");
+    const std::size_t junk = scanner_.discarded_bytes() - log.discarded_before;
+    if (junk != 0) parts.push_back(std::to_string(junk) + " bytes arrived that are not frames");
+    if (parts.empty()) parts.push_back(std::to_string(bytes) + " bytes arrived but no complete frame");
+    std::string text;
+    for (const auto& part : parts) text += (text.empty() ? "" : "; ") + part;
+    return text;
+}
+
+std::optional<Response> Session::await_response(std::uint64_t transaction, std::uint32_t timeout_ms, WaitLog* log) {
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     while (Clock::now() < deadline) {
         const std::size_t want = au2ft601::kFrameSize - scanner_.buffered_bytes() % au2ft601::kFrameSize;
         for (const auto& frame : read_frames(options_.read_timeout_ms, want)) {
-            if (frame_type(frame) == au2ft601::FrameType::response) {
+            const auto type = frame_type(frame);
+            if (type == au2ft601::FrameType::response) {
                 std::string error;
                 auto response = decode_response(frame, error);
                 if (response) timing_ = response->lvds.timing;
@@ -143,6 +217,25 @@ std::optional<Response> Session::await_response(std::uint64_t transaction, std::
                 if (!response && (error.find("design version") != std::string::npos ||
                                   error.find("payload length") != std::string::npos))
                     throw SessionError(error);
+                if (log && response) {
+                    ++log->other_responses;
+                    log->other_opcode = response->opcode;
+                    log->other_transaction = response->transaction_id;
+                } else if (log) {
+                    ++log->other_frames;
+                }
+            } else if (log && type == au2ft601::FrameType::data) {
+                au2ft601::FrameHeader h;
+                std::string error;
+                if (au2ft601::decode_frame(frame, h, error)) {
+                    ++log->data_frames;
+                    log->data_run = h.run_id;
+                    log->data_sequence = h.sequence_or_transaction;
+                } else {
+                    ++log->other_frames;
+                }
+            } else if (log) {
+                ++log->other_frames;
             }
             ++stale_frames_;
         }
@@ -151,11 +244,15 @@ std::optional<Response> Session::await_response(std::uint64_t transaction, std::
 }
 
 Response Session::transact(const Frame& command, std::uint64_t transaction) {
+    auto log = begin_wait();   // before the write: it reads while it writes
     write_frame(command);
-    auto response = await_response(transaction, options_.response_timeout_ms);
-    if (!response)
-        throw SessionError("no response from the FPGA within " + std::to_string(options_.response_timeout_ms) +
-                           " ms (is the TDC firmware image loaded and the USB link up?)");
+    auto response = await_response(transaction, options_.response_timeout_ms, &log);
+    if (!response) {
+        const bool silent = nothing_arrived(log);
+        throw SessionError("no response to " + command_name(command) + " from the FPGA within " +
+                           std::to_string(options_.response_timeout_ms) + " ms: " + describe_wait(log) +
+                           (silent ? kSilentAdvice : ""));
+    }
     return *response;
 }
 
@@ -164,6 +261,7 @@ SyncReport Session::sync() {
     const auto stale_before = stale_frames_;
     const auto discarded_before = scanner_.discarded_bytes();
     std::optional<Response> stopped;
+    auto log = begin_wait();
     // STOP ends a run left by another host (its final response arrives first
     // and is discarded); the FPGA discards a partial command after 10 ms, so a
     // retry realigns.
@@ -171,11 +269,14 @@ SyncReport Session::sync() {
         report.attempts = attempt;
         const auto transaction = next_transaction();
         write_frame(encode_simple(Opcode::stop, transaction));
-        stopped = await_response(transaction, options_.final_timeout_ms);
+        stopped = await_response(transaction, options_.final_timeout_ms, &log);
     }
-    if (!stopped)
-        throw SessionError("the FPGA did not answer STOP after " + std::to_string(options_.sync_attempts) +
-                           " attempts (is the TDC firmware image loaded and the USB link up?)");
+    if (!stopped) {
+        const bool silent = nothing_arrived(log);
+        throw SessionError("the FPGA did not answer STOP after " + std::to_string(options_.sync_attempts) + " attempts (" +
+                           std::to_string(options_.final_timeout_ms) + " ms each): " + describe_wait(log) +
+                           (silent ? kSilentAdvice : ""));
+    }
     report.status = status();
     report.stale_frames = stale_frames_ - stale_before;
     report.discarded_bytes = scanner_.discarded_bytes() - discarded_before;
@@ -274,6 +375,13 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
     const auto start = Clock::now();
     auto last_frame = start;
     Clock::time_point stop_time{};
+    // For the messages below: what arrived since the START, the last frame
+    // and the STOP.
+    const std::uint64_t bytes_at_start = bytes_read_;
+    const std::size_t stale_at_start = stale_frames_;
+    std::uint64_t bytes_at_last_frame = bytes_read_;
+    std::uint64_t bytes_at_stop = 0;
+    std::uint64_t frames_at_stop = 0;
     const auto fail = [&](const std::string& why) {
         if (result.failure.empty()) result.failure = why;
     };
@@ -327,18 +435,37 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
         while (result.failure.empty() && !completed) {
             const double elapsed = seconds_since(start);
             if (!result.start_ack && elapsed * 1000.0 > options_.response_timeout_ms) {
-                fail("no START acknowledgement within " + std::to_string(options_.response_timeout_ms) + " ms");
+                const std::size_t others = stale_frames_ - stale_at_start;
+                fail("no START acknowledgement within " + std::to_string(options_.response_timeout_ms) + " ms: " +
+                     (bytes_read_ == bytes_at_start
+                          ? "nothing at all arrived from the board (" + last_bytes_text() + ")" + kSilentAdvice
+                          : std::to_string(others) + " other frame" + (others == 1 ? "" : "s") +
+                                " arrived (late answers, or a run left streaming)"));
                 break;
             }
             if (result.start_ack && !stop_sent && !got_run_complete &&
                 ((abort != nullptr && abort->load()) || (request.duration_s > 0 && elapsed >= request.duration_s))) {
                 stop_txn = next_transaction();
+                bytes_at_stop = bytes_read_;
+                frames_at_stop = result.frames;
                 write_frame(encode_simple(Opcode::stop, stop_txn));
                 stop_sent = true;
                 stop_time = Clock::now();
             }
             if (stop_sent && seconds_since(stop_time) * 1000.0 > options_.final_timeout_ms) {
-                fail("no final response within " + std::to_string(options_.final_timeout_ms) + " ms of STOP");
+                const std::uint64_t after = result.frames - frames_at_stop;
+                std::string what;
+                if (after != 0)
+                    what = std::to_string(after) + " DATA frame" + (after == 1 ? "" : "s") +
+                           " arrived after the STOP, so the FPGA kept streaming and has not acted on it";
+                else if (bytes_read_ == bytes_at_stop)
+                    what = "nothing at all arrived from the board after the STOP (" + last_bytes_text() + ")" +
+                           kSilentAdvice;
+                else
+                    what = "data arrived after the STOP, but no DATA frame or final response";
+                fail("no final response within " + std::to_string(options_.final_timeout_ms) +
+                     " ms of STOP (sent " + seconds_text(seconds_since(start) - seconds_since(stop_time)) +
+                     " into the run, " + std::to_string(frames_at_stop) + " DATA frames before it): " + what);
                 break;
             }
             const std::size_t want = pipelined ? options_.pipeline_read_bytes
@@ -346,8 +473,15 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
             const auto frames = read_frames(options_.read_timeout_ms, want);
             if (!frames.empty()) {
                 last_frame = Clock::now();
+                bytes_at_last_frame = bytes_read_;
             } else if (result.start_ack && seconds_since(last_frame) * 1000.0 > options_.stream_silence_ms) {
-                fail("no frames from the FPGA for " + std::to_string(options_.stream_silence_ms) + " ms during the run");
+                // While streaming the FPGA sends a frame at least every few ms.
+                fail("no frames from the FPGA for " + std::to_string(options_.stream_silence_ms) + " ms during the run, " +
+                     seconds_text(seconds_since(start)) + " after START: " +
+                     (bytes_read_ == bytes_at_last_frame
+                          ? std::string("nothing at all arrived from the board: the USB link or the FT601 stopped "
+                                        "passing data, or the FPGA stopped sending")
+                          : std::to_string(bytes_read_ - bytes_at_last_frame) + " bytes arrived that do not form frames"));
                 break;
             }
             for (const auto& frame : frames) {
@@ -448,6 +582,11 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
     result.seconds = seconds_since(start);
     if (pipelined) {
         const auto leftover = transport_.end_pipelined_reads();
+        if (!leftover.empty()) {
+            bytes_read_ += leftover.size();
+            last_bytes_at_ = Clock::now();
+            any_bytes_ = true;
+        }
         if (completed && !leftover.empty() && result.failure.empty()) fail("bytes after the final response of the run");
         for (const auto& frame : scanner_.feed(leftover.data(), leftover.size())) early_frames_.push_back(frame);
     }
@@ -467,12 +606,17 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
     if (result.final_response) result.compact_invalid = result.final_response->stream.compact_invalid;
     result.pass = result.failure.empty() && completed;
     if (!result.failure.empty()) {
+        auto log = begin_wait();
         try {
             const auto t = next_transaction();
             write_frame(encode_simple(Opcode::stop, t));
-            result.recovered = await_response(t, options_.final_timeout_ms).has_value();
-        } catch (const SessionError&) {
+            result.recovered = await_response(t, options_.final_timeout_ms, &log).has_value();
+            result.recovery = result.recovered ? "the STOP sent after the failure was answered"
+                                               : "the STOP sent after the failure got no answer within " +
+                                                     std::to_string(options_.final_timeout_ms) + " ms: " + describe_wait(log);
+        } catch (const SessionError& error) {
             result.recovered = false;
+            result.recovery = std::string("the STOP sent after the failure failed: ") + error.what();
         }
     }
     return result;

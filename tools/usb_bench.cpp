@@ -80,7 +80,8 @@ int run_one(const std::string& serial, const Setting& s, double seconds, bool li
     const std::uint32_t want_ref = 0xF0CCAAU & ((1U << ref_bits) - 1U);
     const std::uint32_t want_stop = 0x0AACF0U & ((1U << stop_bits) - 1U);
     std::printf("%s, %d + %d-bit frames%s, LCLKIN %.4g MHz; %s for %.1f s%s\n",
-                st.design_version == tdcctl::kDesignVersionR3 ? "release 3"
+                st.design_version == tdcctl::kDesignVersionR4 ? "release 4"
+                : st.design_version == tdcctl::kDesignVersionR3 ? "release 3"
                 : st.design_version == tdcctl::kDesignVersionR2 ? "release 2" : "release 1", ref_bits, stop_bits,
                 st.lvds.ddr ? " DDR" : " SDR", st.lvds.lclkin_mhz(), live ? "live inputs" : "test pattern", seconds,
                 load ? (", " + std::to_string(load) + " busy threads").c_str() : "");

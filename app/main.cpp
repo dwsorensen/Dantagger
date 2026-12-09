@@ -606,7 +606,7 @@ void build_selftest(SelfTest& t, App& a, app::AppContext*& ctx_ref, GLFWwindow* 
     step("connect to the simulated FPGA (nothing applied)", [=, &t] {
         if (!(idle() && v().state && t.frames > 5)) return false;
         t.expect(!v().set_up, "a fresh simulated board is not set up");
-        t.expect(v().release.find("Release 3") == 0, "release shown: " + v().release);
+        t.expect(v().release.find("Release 4") == 0, "release shown: " + v().release);
         // Opening applied nothing: the comparator still has the power-up codes.
         t.expect(v().state->board.dac_codes[0] == 0, "connect changed no trigger");
         return true;

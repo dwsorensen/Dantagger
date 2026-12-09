@@ -182,6 +182,34 @@ The event log (bottom of the window) is also appended to
 `<data folder>/logs/dantagger-YYYY-MM-DD.log`, one file per day, with the
 date, time and level of each line and markers where the app started and closed.
 
+When the board stops answering, the message says what reached the PC while
+the app waited, which tells the likely cause:
+
+- **"nothing at all arrived from the board"**: the USB link or the FT601 is
+  not passing data (or the FPGA is not running the TDC image). The FPGA's
+  reset button does not reset the FT601; unplug and replug the Ft+ USB cable.
+- **"N DATA frames of run ... arrived"**: the FPGA is still streaming and has
+  not acted on the command.
+- **"responses to other commands arrived"**: answers are late or out of step.
+
+A failed run is reported with its own failure first ("streaming from the TDC
+board failed (after X s, N DATA frames): ..."), then what happened to the STOP
+sent afterwards and to switching LCLKIN off. On connect, the log also notes
+what the board reported: fault bits (e.g. "USB link was lost since the FPGA
+reset"), and frames or bytes left over from a run that was still streaming.
+
+TDC firmware release 4 (design 0x54440004) adds a **link-stall record**: the
+FPGA notes every time a frame waited 0.5 s or more while the FT601 refused
+data, and keeps the last one's details through unplugging the Ft+ cable and
+the reset button (not through a power cycle). On connect the log then says,
+for example, "on connect: the FPGA recorded 1 USB link stall since it was
+configured ... The last lasted 212 s and never ended ...; a DATA frame was
+waiting, 412 of its 1024 words already taken by the FT601; during a run, 5120
+DATA frames into it; the PC had sent data the FPGA could not read".
+`tdcctl status` prints the same as `link stalls:`. While a stall lasts, the
+board's LED7 blinks opposite LED0 (the stall display, TDC_Firmware
+`PROTOCOL.md` §5). Releases 1-3 have no record and work as before.
+
 ## The Python library
 
 ```python

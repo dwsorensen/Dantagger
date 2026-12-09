@@ -1,6 +1,6 @@
 # Dantagger (unified): agent instructions and project record
 
-Last updated: 2026-12-07
+Last updated: 2026-12-08
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
@@ -24,6 +24,31 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   the accidental estimate); the metrics and CSV are unchanged. Merged into
   `main`, pushed, rebuilt (lab PC: build with `/usr/bin/python3.10`; the
   SDE venv path in README does not exist here). Self-test 34 steps PASS.
+- 2026-12-08: "add better error reporting to Dantagger" (pull first). Context:
+  the board stopped answering a few minutes into a measurement at a low count
+  rate ("no response from the FPGA within 3000 ms"); Au LEDs 0 blinking, 1-6
+  on, 7 off (FT link up, run still active, no FT clock loss); disconnecting
+  the inputs and the Au reset button did not help, replugging the Ft+ USB
+  cable did, so the FT601/USB side, not the FPGA logic (TDC_Firmware audit,
+  same day). Done (not committed): timeouts say what arrived while waiting
+  (`Session::WaitLog`: nothing at all + when the last bytes came, DATA frames
+  of a run still streaming, late responses, non-frame bytes) and name the
+  command; "nothing arrived" advises replugging the Ft+ USB (the Au reset does
+  not reset the FT601); stream failures (silence, no final response, no START
+  ack) say the same; `StreamResult::recovery` = the recovery STOP's outcome;
+  `TdcBackend::run` reports the run's own failure first (before, the STATUS of
+  `lclk.off()` threw and replaced it), then the recovery and the LCLKIN-off
+  error; `TdcBackend::open_notes()` (fault bits, stale frames, junk bytes,
+  STOP attempts) logged by the app on connect; FakeFpga `wedged` /
+  `ignore_commands`; README section.
+- 2026-12-08: "Build release 4 with just the indicators on it ... Take it to
+  the finish line" (TDC_Firmware). Host side done here (not committed):
+  design 0x54440004 (`kDesignVersionR4`, 119 response fields; release 3's 113
+  still decode), `StallRecord` (fields 113-118) in `Response::stall`,
+  `describe_stalls()`, an "on connect:" note from `TdcBackend::open_notes()`,
+  a `link stalls:` line in `tdcctl status`; the simulated FPGA is release 4 by
+  default (`release3()` added, `stall_fields` settable); `rtl_frames` checks
+  release 4 frames.
 
 - 2026-12-08: "automatically [apply] saved comparator values to the board at
   the start of a measurement, only if they differ from what's on the board".
@@ -343,7 +368,7 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 | Part | State |
 |---|---|
 | Copy, provenance, build (`build.py`) | Done; `docs/PROVENANCE.md`, `docs/copied_sha256.txt` |
-| Host library tests (TDC_Firmware) | 166 checks PASS (also ASan/UBSan), with compact records (packer/expander round trip, bad streams, frames, FakeFpga runs, refusals) |
+| Host library tests (TDC_Firmware) | 182 checks PASS 2026-12-08 (11 new for the error reports, 5 for release 4's stall record; ASan/UBSan last run before them), with compact records (packer/expander round trip, bad streams, frames, FakeFpga runs, refusals) |
 | Pulse-width mode | Implemented 2026-12-03 (core, Python, app; branch `pulse-width-mode`, merged into `main` 2026-12-07). C++: PulseWidth pairing/statistics/gaps; simulated FPGA in the mode with exact widths (37.777 ns, 1.234 us, 25.001 ns with +80 ppm and 1 us latency jitter, 400 us held), late detection (400 us pulses, 10 us max), refusal with a 6-bit index, lifecycle; signal simulator (20 ns +- 30 ps); recording -> replay keeps the mode. Python `tests/test_pulse_width.py` 6 PASS. App self-test steps 26-27 (12.5 ns pulses: mean 12 499.47 ps, fit sigma 15.0 ps). **Not on the board yet** (open item 9) |
 | Core C++ tests | 4,493,997 checks PASS 2026-12-03 (also ASan/UBSan; every normal-mode hardware case also checks that no tag arrives late): pulse-width mode (above), coincidence virtual channels (chunking invariance, run gap and overflow resets, numbering), release-3 (compact and 64-bit), release-2 and release-1 policy frames on the simulated FPGA, windows across run gaps, recorder -> file backend round trip (from run start, joined mid-run, time limit) |
 | Python tests | 44 of 45 PASS 2026-12-03, bit-exact against Swabian (oracle), coincidences and pulse width included. `test_api_coverage` FAILS since SDE added `tomography_hist_autotune_new.py` (2026-11-23), which calls `tagger.sync()`: Dantagger has no `sync` (unrelated to pulse width; not addressed) |
@@ -401,6 +426,10 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
   (since 2026-10-22), never its `releases/` folders.
 
 ## Lessons
+
+- 2026-12-08: a cleanup command after a failure (LCLKIN off, a STATUS) must
+  not replace the failure's message: the board that stopped answering made
+  the cleanup time out too, and only that timeout reached the user.
 
 - 2026-10-22: a self-test that compares a frame-start snapshot with a live
   flag races (the scan finished mid-frame: "idle" but stale results). Use the
@@ -494,3 +523,13 @@ TDC-GPX2 daughterboard; firmware in `../FPGA/TDC_Firmware`), combining:
 - 2026-12-08: Countrate tiles show only the current rate (no total counts,
   avg or spread; user request); branch `countrate-tiles-rate-only`, merged
   into `main` and pushed.
+- 2026-12-08: Better error reporting (user request, after a board hang that
+  only a Ft+ USB replug cured): timeout messages say what arrived while
+  waiting, a failed run keeps its own failure, connect notes. Host tests 177
+  PASS, core 4,494,003 checks PASS (new ~10 s failure-report case), app
+  self-test 34 steps PASS, Python `test_fpga_sim.py` PASS. Not committed.
+- 2026-12-08: TDC firmware release 4 (link-stall record) support: host tests
+  182 PASS, core 4,494,015 checks PASS (one run under XSim load failed the
+  load-sensitive "recorder joined mid-run" check, 588 < 4727/4; PASS on an
+  idle CPU), app self-test 34 steps PASS (step 0 now expects "Release 4"
+  for the simulated FPGA), Python `test_fpga_sim.py` 5 PASS. Not committed.

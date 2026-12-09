@@ -474,7 +474,8 @@ private:
             const auto report = session_->sync();
             const auto& t = report.status.lvds.timing;
             say("Connected to FT601 " + serial + " (USB " + usb + "); TDC firmware " + hex(report.status.design_version, 8) +
-                (t.compact_supported() ? " (release 3, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records)"
+                (t.stall_record() ? " (release 4, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record)"
+                 : t.compact_supported() ? " (release 3, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records)"
                  : t.release2() ? " (release 2, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR)" : " (release 1)"));
             if (report.stale_frames != 0 || report.discarded_bytes != 0 || report.attempts > 1)
                 say("  cleared leftovers from an earlier session: " + std::to_string(report.stale_frames) + " frames, " +
@@ -538,6 +539,9 @@ private:
                      .add("u3_ok", s.u3_ok()).add("u8_ok", s.u8_ok()).add("aw_ok", s.aw_ok()).add("tmp_ok", s.tmp_ok())
                      .add("first_error", describe_first_error(s.first_error))
                      .add("error_count", s.error_count).add("faults", describe_faults(r.fault_bits))
+                     .add("link_stalls", static_cast<std::uint64_t>(r.stall.count))
+                     .add("link_stall_last", describe_stalls(r.stall))
+                     .add("longest_txe_wait_s", r.stall.max_wait_seconds())
                      .add("temperature_c", r.tmp.celsius()).add("tmp_id_ok", r.tmp.id_ok())
                      .add("tmp_polls_ok", static_cast<int>(r.tmp.polls_ok)).add("tmp_polls_failed", static_cast<int>(r.tmp.polls_failed))
                      .add("gpx_configured", g.configured()).add("gpx_verified", g.verified()).add("gpx_measuring", g.measuring())
@@ -619,6 +623,10 @@ private:
                 std::to_string(st.captured) + ", dropped " + std::to_string(st.dropped) + ", FIFO max " +
                 std::to_string(st.fifo_max));
             if (r.fault_bits != 0) say("  faults: " + describe_faults(r.fault_bits));
+            if (r.stall.present)
+                say(r.stall.count == 0 ? "  link stalls: none since the FPGA was configured (longest TXE wait " +
+                                             fixed(r.stall.max_wait_seconds() * 1e3, 3) + " ms)"
+                                       : "  link stalls: " + describe_stalls(r.stall));
         }
         if (r.status != Status::ok) {
             std::string why;

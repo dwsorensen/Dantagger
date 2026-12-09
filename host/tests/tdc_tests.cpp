@@ -1069,11 +1069,157 @@ void test_gauss_fit() {
 }
 }  // namespace
 
+// Timeouts say what arrived while the host waited (2026-12-08: the board
+// stopped answering mid-measurement and the app only said "no response from
+// the FPGA within 3000 ms"): nothing at all (a wedged link), DATA frames (a
+// run still streaming), and a stream failure keeps its own message with the
+// recovery STOP's outcome beside it.
+void test_error_reports() {
+    SessionOptions fast;
+    fast.response_timeout_ms = 150;
+    fast.final_timeout_ms = 200;
+    fast.stream_silence_ms = 150;
+    fast.sync_attempts = 2;
+    const auto message = [](const std::function<void()>& f) {
+        try {
+            f();
+        } catch (const SessionError& e) {
+            return std::string(e.what());
+        }
+        return std::string("(no exception)");
+    };
+    const auto has = [](const std::string& m, const char* text) { return m.find(text) != std::string::npos; };
+    const GpxConfig c;
+
+    {   // A wedged link: commands are taken, nothing comes back.
+        FakeFpga fpga;
+        Session s(fpga, fast, 0x5000);
+        (void)s.sync();
+        fpga.wedged = true;
+        auto m = message([&] { (void)s.status(); });
+        check(has(m, "no response to STATUS from the FPGA within 150 ms") && has(m, "nothing at all arrived") &&
+                  has(m, "the last bytes arrived") && has(m, "replug the Ft+ USB cable"),
+              "wedged link: STATUS timeout says nothing arrived (" + m + ")");
+        m = message([&] { (void)s.lvds_phase(3); });
+        check(has(m, "no response to LVDS_PHASE"), "the timed-out command is named (" + m + ")");
+        m = message([&] { (void)s.sync(); });
+        check(has(m, "did not answer STOP after 2 attempts (200 ms each)") && has(m, "nothing at all arrived"),
+              "wedged link: sync (" + m + ")");
+        FakeFpga fresh;
+        fresh.wedged = true;
+        Session s2(fresh, fast, 0x5800);
+        m = message([&] { (void)s2.sync(); });
+        check(has(m, "nothing has arrived since the board was opened"), "wedged from the start (" + m + ")");
+    }
+    {   // The FPGA keeps streaming a run but no command reaches it.
+        FakeFpga fpga;
+        Session s(fpga, fast, 0x6000);
+        (void)s.sync();
+        (void)s.gpx_configure(c.bytes());
+        (void)s.lvds_set(true, 0, 0);   // LCLKIN: START needs it
+        const auto t = s.next_transaction();
+        const auto r = s.transact(encode_start(0x77, t, 0), t);
+        check(r.status == Status::ok && fpga.streaming(), "raw START for the ignored-command case");
+        fpga.ignore_commands = true;
+        const auto m = message([&] { (void)s.status(); });
+        check(has(m, "no response to STATUS") && has(m, "DATA frame") && has(m, "of run 0x77") &&
+                  has(m, "still streaming that run") && !has(m, "replug"),
+              "streaming FPGA ignoring commands: the timeout says DATA kept arriving (" + m + ")");
+        fpga.ignore_commands = false;
+        (void)message([&] { (void)s.stop(); });
+    }
+    {   // A run whose STOP is never acted on.
+        FakeFpga fpga;
+        Session s(fpga, fast, 0x7000);
+        (void)s.sync();
+        (void)s.gpx_configure(c.bytes());
+        (void)s.lvds_set(true, 0, 0);   // LCLKIN: START needs it
+        const auto res = s.stream_batches({0, 0.02}, {}, [&](const StreamProgress&) { fpga.ignore_commands = true; });
+        check(!res.pass && has(res.failure, "no final response within 200 ms of STOP") &&
+                  has(res.failure, "kept streaming and has not acted on it"),
+              "ignored STOP: failure says DATA kept arriving (" + res.failure + ")");
+        check(!res.recovered && has(res.recovery, "got no answer within 200 ms") && has(res.recovery, "still streaming"),
+              "ignored STOP: recovery reported apart (" + res.recovery + ")");
+        fpga.ignore_commands = false;
+        (void)message([&] { (void)s.stop(); });
+    }
+    {   // A link that goes silent mid-run.
+        FakeFpga fpga;
+        Session s(fpga, fast, 0x8000);
+        (void)s.sync();
+        (void)s.gpx_configure(c.bytes());
+        (void)s.lvds_set(true, 0, 0);   // LCLKIN: START needs it
+        int reads = 0;
+        const auto res = s.stream_batches({0, 0}, {}, [&](const StreamProgress&) {
+            if (++reads == 5) fpga.wedged = true;
+        });
+        check(!res.pass && has(res.failure, "no frames from the FPGA for 150 ms during the run") &&
+                  has(res.failure, "after START") && has(res.failure, "nothing at all arrived"),
+              "silent link mid-run (" + res.failure + ")");
+        check(!res.recovered && has(res.recovery, "nothing at all arrived"), "silent link: recovery (" + res.recovery + ")");
+    }
+    {   // A run that passes reports no recovery.
+        FakeFpga fpga;
+        Session s(fpga, fast, 0x9000);
+        (void)s.sync();
+        (void)s.gpx_configure(c.bytes());
+        (void)s.lvds_set(true, 0, 0);   // LCLKIN: START needs it
+        const auto res = s.stream_batches({0, 0.01}, {});
+        check(res.pass && res.recovery.empty(), "a good run has no recovery note (" + res.failure + ")");
+    }
+}
+
+// Release 4's link-stall record (fields 113-118): decoded, described; release
+// 3's 113-field responses still decode, without a record.
+void test_stall_record() {
+    {
+        FakeFpga fpga;
+        Session s(fpga, SessionOptions{}, 0xA000);
+        auto st = s.sync().status;
+        check(st.design_version == kDesignVersionR4 && st.stall.present && st.stall.count == 0 &&
+                  describe_stalls(st.stall).empty() && st.lvds.timing.compact_supported(),
+              "release 4: an empty stall record");
+        // A stall in a DATA burst (412 words taken), never ended, PC data waiting, 2 s long.
+        fpga.stall_fields = {3, (412U << 16U) | 0x6AU, 133'333'333U, 0, 1234, 133'333'333U};
+        st = s.status();
+        check(st.stall.count == 3 && !st.stall.ended() && st.stall.in_burst() && !st.stall.response() &&
+                  st.stall.run() && st.stall.rxf_at_detection() && st.stall.rxf_during() && st.stall.words() == 412 &&
+                  st.stall.frames == 1234 && std::abs(st.stall.seconds() - 2.0) < 1e-6,
+              "release 4: stall record fields");
+        const auto text = describe_stalls(st.stall);
+        std::printf("  stall note: %s\n", text.c_str());
+        check(text.find("3 USB link stalls") != std::string::npos && text.find("lasted 2 s") != std::string::npos &&
+                  text.find("never ended") != std::string::npos &&
+                  text.find("412 of its 1024 words") != std::string::npos &&
+                  text.find("1234 DATA frames into it") != std::string::npos &&
+                  text.find("the PC had sent data the FPGA could not read") != std::string::npos,
+              "release 4: stall description");
+        // A RESPONSE that waited, then went (ended), nothing from the PC.
+        fpga.stall_fields = {1, 0x05U, 40'000'000U, 0, 0, 40'000'000U};
+        const auto t2 = describe_stalls(s.status().stall);
+        check(t2.find("then ended") != std::string::npos && t2.find("a response was waiting") != std::string::npos &&
+                  t2.find("none of it sent yet") != std::string::npos &&
+                  t2.find("nothing arrived from the PC") != std::string::npos,
+              "release 4: an ended RESPONSE stall");
+    }
+    {
+        FakeFpga fpga;
+        fpga.release3();
+        Session s(fpga, SessionOptions{}, 0xB000);
+        const auto st = s.sync().status;
+        check(st.design_version == kDesignVersionR3 && !st.stall.present && st.lvds.timing.compact_supported() &&
+                  !st.lvds.timing.stall_record() && describe_stalls(st.stall).empty(),
+              "release 3 still decodes (113 fields, no stall record)");
+    }
+}
+
 int main() {
     test_gpx_config();
     test_encoding();
     test_records();
     test_session();
+    test_error_reports();
+    test_stall_record();
     test_compact();
     test_run_files();
     test_accumulator();

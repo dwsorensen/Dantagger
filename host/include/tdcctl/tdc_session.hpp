@@ -15,6 +15,7 @@
 #include "tdcctl/tdc_protocol.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -96,6 +97,10 @@ struct StreamResult {
     std::optional<Response> final_response;
     std::string failure;
     bool recovered{false};
+    // After a failure: what happened to the STOP sent to end the run ("" if
+    // the run did not fail).  Kept apart from `failure`, which stays the first
+    // problem seen.
+    std::string recovery;
     unsigned pipeline_depth{0};
 };
 
@@ -195,7 +200,29 @@ private:
     void write_frame(const Frame& frame);
     std::vector<Frame> read_frames(std::uint32_t timeout_ms, std::size_t max_bytes);
     std::vector<Frame> read_transport(std::uint32_t timeout_ms, std::size_t max_bytes);
-    std::optional<Response> await_response(std::uint64_t transaction, std::uint32_t timeout_ms);
+    // What reached the host while it waited for an answer, so that a timeout
+    // can say whether the board was silent or still streaming (2026-12-08:
+    // the board stopped answering mid-measurement and "no response within
+    // 3000 ms" did not tell which).
+    struct WaitLog {
+        std::uint64_t bytes_before{0};
+        std::size_t discarded_before{0};
+        std::size_t data_frames{0};
+        std::uint64_t data_run{0};
+        std::uint64_t data_sequence{0};
+        std::size_t other_responses{0};
+        std::uint32_t other_opcode{0};
+        std::uint64_t other_transaction{0};
+        std::size_t other_frames{0};
+    };
+    WaitLog begin_wait() const;
+    bool nothing_arrived(const WaitLog& log) const;
+    // "nothing at all arrived from the board (...)" or what did arrive.
+    std::string describe_wait(const WaitLog& log) const;
+    // When the last bytes arrived, for messages about silence.
+    std::string last_bytes_text() const;
+    std::optional<Response> await_response(std::uint64_t transaction, std::uint32_t timeout_ms,
+                                           WaitLog* log = nullptr);
     Response simple(Opcode opcode);
 
     au2ft601::Transport& transport_;
@@ -206,6 +233,9 @@ private:
     std::deque<Frame> early_frames_;
     std::size_t stale_frames_{0};
     std::optional<LinkTiming> timing_;
+    std::uint64_t bytes_read_{0};                      // every byte the transport returned
+    std::chrono::steady_clock::time_point last_bytes_at_{};
+    bool any_bytes_{false};
 };
 
 // LCLKIN only while the FPGA reads the GPX2 over LVDS (link test,

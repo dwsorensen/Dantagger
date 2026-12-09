@@ -10,7 +10,7 @@
 // every normal GPX2 configuration the testbench writes is one the host
 // builds with GpxConfig (24 + 20 SDR, 6 + 18 DDR, 24 + 18 DDR, 24 + 20 DDR,
 // 12 + 18 DDR), so a GPX_CONFIGURE response must read back those bytes and
-// report the matching capture format; every response must carry release 3's
+// report the matching capture format; every response must carry release 4's
 // design version and the 250 MHz build's clocking fields.
 //
 // Release 3 compact runs (record format 2): the words of each run go through
@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
             }
             ++responses;
             const auto& t = r->lvds.timing;
-            if (r->design_version != kDesignVersionR3 || !t.release2() || !t.compact_supported() ||
+            if (r->design_version != kDesignVersionR4 || !t.release2() || !t.compact_supported() || !r->stall.present ||
                 t.lclk_max_mhz != 250.0 || t.coarse_tick_ns != 8.0 || t.phase_steps != 224 || t.sample_ps != 2000.0)
                 fail("response " + std::to_string(n) + ": design version or clocking fields 108-110");
             if (r->opcode == static_cast<std::uint32_t>(Opcode::gpx_configure) && r->status == Status::ok &&

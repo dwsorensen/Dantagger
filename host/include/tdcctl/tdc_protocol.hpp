@@ -1,8 +1,9 @@
 #pragma once
 
 // TDC firmware protocol (PROTOCOL.md; designs 0x54440001 = release 1,
-// 0x54440002 = release 2 and 0x54440003 = release 3 (release 2 plus compact
-// records), told apart by the response): command encoding,
+// 0x54440002 = release 2, 0x54440003 = release 3 (release 2 plus compact
+// records) and 0x54440004 = release 4 (release 3 plus the link-stall record,
+// fields 113-118), told apart by the response): command encoding,
 // response decoding, the GPX2 configuration builder (with the same board
 // rules the FPGA enforces), event-record decoding and time unwrapping, and the
 // comparator unit conversions (unchanged from Comparator_Control's cmpctl).
@@ -55,9 +56,12 @@ enum class Status : std::uint32_t {
 constexpr std::uint32_t kDesignVersionR1 = 0x54440001;
 constexpr std::uint32_t kDesignVersionR2 = 0x54440002;
 constexpr std::uint32_t kDesignVersionR3 = 0x54440003;
-constexpr std::uint32_t kDesignVersion = kDesignVersionR3;   // newest (the simulated FPGA's default)
-constexpr int kResponseFields = 113;              // release 3; release 2 sends 111, release 1 109 (the rest read 0)
+constexpr std::uint32_t kDesignVersionR4 = 0x54440004;
+constexpr std::uint32_t kDesignVersion = kDesignVersionR4;   // newest (the simulated FPGA's default)
+constexpr int kResponseFields = 119;              // release 4; release 3 sends 113, release 2 111, release 1 109 (the rest read 0)
+constexpr int kResponseFieldsR3 = 113;
 constexpr int kResponseFieldsR2 = 111;
+constexpr double kFtCycleSeconds = 15e-9;         // the FT601 bus clock, 66.67 MHz (stall record units)
 constexpr int kResponseFieldsR1 = 109;
 constexpr int kChannels = 4;
 constexpr int kGpxRegisters = 17;
@@ -79,7 +83,7 @@ constexpr double kCoarseTickNsR1 = 10.0;          // release 1 coarse time: 100 
 // fields 108-110).  Times in the FPGA: coarse ticks = LINK_TEST cycles =
 // lclk_rx periods; a lane is sampled every sample_ps.
 struct LinkTiming {
-    std::uint32_t design{kDesignVersionR3};
+    std::uint32_t design{kDesignVersionR4};
     double lclk_max_mhz{250.0};        // LCLKIN at divider code 0
     double coarse_tick_ns{8.0};
     int phase_steps{224};              // LVDS_PHASE positions (0 .. phase_steps - 1)
@@ -87,9 +91,10 @@ struct LinkTiming {
 
     static LinkTiming release1() { return {kDesignVersionR1, 100.0, 10.0, 560, 10000.0}; }
     // Release 2's clocking (fields 108-110, DDR): releases 2 and 3.
-    bool release2() const { return design == kDesignVersionR2 || design == kDesignVersionR3; }
+    bool release2() const { return design == kDesignVersionR2 || design == kDesignVersionR3 || design == kDesignVersionR4; }
     bool ddr_supported() const { return release2(); }
-    bool compact_supported() const { return design == kDesignVersionR3; }
+    bool compact_supported() const { return design == kDesignVersionR3 || design == kDesignVersionR4; }
+    bool stall_record() const { return design == kDesignVersionR4; }
     int max_bit_phase(int divider_code, bool ddr) const { return samples_per_bit(divider_code, ddr) - 1; }
     double lclkin_mhz(int divider_code) const { return lclk_max_mhz / (1 << divider_code); }
     // Samples the FPGA takes per GPX2 bit: release 1 one per 10 ns (SDR
@@ -251,6 +256,30 @@ struct StreamState {
     bool streaming() const { return (flags & 3U) != 0; }
 };
 
+// Release 4: the link-stall record (fields 113-118, PROTOCOL.md 4).  A stall
+// is a frame waiting while the FT601 refuses data (TXE_N high) for 0.5 s or
+// more.  The record survives the link going down and the FPGA's reset
+// button; only reconfiguring the FPGA clears it.
+struct StallRecord {
+    bool present{false};               // the image keeps the record (release 4)
+    std::uint32_t count{0};            // stalls since the FPGA was configured
+    std::uint32_t flags{0};            // field 114 (the last stall)
+    std::uint64_t cycles{0};           // the last stall's length, FT cycles
+    std::uint32_t frames{0};           // DATA frames of the run sent before it
+    std::uint32_t max_wait_cycles{0};  // longest TXE_N wait with a frame to send, any length
+
+    bool ended() const { return (flags & 1U) != 0; }          // it ended with the link up
+    bool in_burst() const { return (flags & 2U) != 0; }       // part-way through sending a frame
+    bool response() const { return (flags & 4U) != 0; }       // the frame was a RESPONSE (else DATA)
+    bool run() const { return (flags & 8U) != 0; }
+    bool stop_pending() const { return (flags & 16U) != 0; }
+    bool rxf_at_detection() const { return (flags & 32U) != 0; }
+    bool rxf_during() const { return (flags & 64U) != 0; }    // the PC had sent data the FPGA could not read
+    int words() const { return static_cast<int>((flags >> 16U) & 0x3FFU); }
+    double seconds() const { return static_cast<double>(cycles) * kFtCycleSeconds; }
+    double max_wait_seconds() const { return static_cast<double>(max_wait_cycles) * kFtCycleSeconds; }
+};
+
 struct Response {
     std::uint64_t run_id{0};
     std::uint64_t transaction_id{0};
@@ -267,6 +296,7 @@ struct Response {
     GpxState gpx;
     LvdsState lvds;
     StreamState stream;
+    StallRecord stall;
 };
 
 // ---- GPX2 configuration -------------------------------------------------------
@@ -452,6 +482,8 @@ std::string status_name(Status status);
 std::string opcode_name(std::uint32_t opcode);
 std::string describe_first_error(std::uint32_t first_error);
 std::string describe_faults(std::uint32_t fault_bits);
+// The stall record in words; empty when the image has none or saw no stall.
+std::string describe_stalls(const StallRecord& stall);
 std::string describe_gpx_error(std::uint16_t last_error);
 
 }  // namespace tdcctl

@@ -299,10 +299,12 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
         return std::nullopt;
     }
     const std::uint32_t length = header.valid_payload_length;
-    if (length != 4U * kResponseFields && length != 4U * kResponseFieldsR2 && length != 4U * kResponseFieldsR1) {
+    if (length != 4U * kResponseFields && length != 4U * kResponseFieldsR3 && length != 4U * kResponseFieldsR2 &&
+        length != 4U * kResponseFieldsR1) {
         error = "response payload length " + std::to_string(length) + " (expected " +
-                std::to_string(4 * kResponseFieldsR1) + ", " + std::to_string(4 * kResponseFieldsR2) + " or " +
-                std::to_string(4 * kResponseFields) + "; is the TDC firmware image loaded?)";
+                std::to_string(4 * kResponseFieldsR1) + ", " + std::to_string(4 * kResponseFieldsR2) + ", " +
+                std::to_string(4 * kResponseFieldsR3) + " or " + std::to_string(4 * kResponseFields) +
+                "; is the TDC firmware image loaded?)";
         return std::nullopt;
     }
     if (header.payload_offset != 0 || header.seed != 0) {
@@ -335,13 +337,17 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
         return std::nullopt;
     }
     r.design_version = f[1];
-    const bool r3 = r.design_version == kDesignVersionR3;
+    const bool r4 = r.design_version == kDesignVersionR4;
+    const bool r3 = r.design_version == kDesignVersionR3 || r4;   // compact-record fields 111-112
     const bool r2 = r.design_version == kDesignVersionR2 || r3;   // release 2 clocking fields
-    if (!(r3 && length == 4U * kResponseFields) && !(r.design_version == kDesignVersionR2 && length == 4U * kResponseFieldsR2) &&
+    if (!(r4 && length == 4U * kResponseFields) &&
+        !(r.design_version == kDesignVersionR3 && length == 4U * kResponseFieldsR3) &&
+        !(r.design_version == kDesignVersionR2 && length == 4U * kResponseFieldsR2) &&
         !(r.design_version == kDesignVersionR1 && length == 4U * kResponseFieldsR1)) {
         error = "unexpected FPGA design version " + hex(r.design_version, 8) + " with a " + std::to_string(length) +
                 "-byte response (expected " + hex(kDesignVersionR1, 8) + " / 436, " + hex(kDesignVersionR2, 8) +
-                " / 444 or " + hex(kDesignVersionR3, 8) + " / 452, TDC firmware release 1, 2 or 3)";
+                " / 444, " + hex(kDesignVersionR3, 8) + " / 452 or " + hex(kDesignVersionR4, 8) +
+                " / 476, TDC firmware release 1, 2, 3 or 4)";
         return std::nullopt;
     }
     r.fault_bits = f[2];
@@ -438,6 +444,15 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
         }
         st.compact_invalid = f[111];
         st.record_format = static_cast<int>(f[112]);
+    }
+    if (r4) {
+        auto& s = r.stall;
+        s.present = true;
+        s.count = f[113];
+        s.flags = f[114];
+        s.cycles = u64(115);
+        s.frames = f[117];
+        s.max_wait_cycles = f[118];
     }
     error.clear();
     return r;
@@ -778,6 +793,31 @@ std::string describe_faults(std::uint32_t fault_bits) {
     if (fault_bits & 2U) text += "a partial command timed out; ";
     if (fault_bits & 4U) text += "event FIFO read underrun (please report); ";
     return text.substr(0, text.size() - 2);
+}
+
+std::string describe_stalls(const StallRecord& s) {
+    if (!s.present || s.count == 0) return "";
+    char buf[160];
+    std::string text = "the FPGA recorded " + std::to_string(s.count) + " USB link stall" + (s.count == 1 ? "" : "s") +
+                       " since it was configured (a frame waited 0.5 s or more while the FT601 refused data). The last ";
+    std::snprintf(buf, sizeof buf, "lasted %.3g s and ", s.seconds());
+    text += buf;
+    text += s.ended() ? "then ended (data moved again)"
+                      : "never ended: it lasted until the USB link went down (cable unplugged) or the FPGA was reset";
+    text += s.response() ? "; a response was waiting" : "; a DATA frame was waiting";
+    if (s.in_burst())
+        text += ", " + std::to_string(s.words()) + " of its 1024 words already taken by the FT601";
+    else
+        text += ", none of it sent yet";
+    if (s.run()) text += "; during a run, " + std::to_string(s.frames) + " DATA frames into it";
+    if (s.stop_pending()) text += ", with a STOP pending";
+    if (s.rxf_during())
+        text += s.rxf_at_detection() ? "; the PC had sent data the FPGA could not read"
+                                     : "; the PC sent data during it that the FPGA could not read";
+    else
+        text += "; nothing arrived from the PC during it";
+    std::snprintf(buf, sizeof buf, ". Longest wait for the FT601: %.3g s", s.max_wait_seconds());
+    return text + buf;
 }
 
 std::string describe_gpx_error(std::uint16_t last_error) {

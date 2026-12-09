@@ -1,7 +1,7 @@
 #pragma once
 
 // The TDC board (TDC_Firmware release 1, design 0x54440001, release 2,
-// 0x54440002, or release 3, 0x54440003; told apart by its responses) as a
+// 0x54440002, release 3, 0x54440003, or release 4, 0x54440004; told apart by its responses) as a
 // Dantagger backend, over the FT601 (D3XX) or tdcctl's simulated FPGA.
 //
 // Record format (user, 2026-10-22: "Dantagger should speak release 3"): with
@@ -128,7 +128,7 @@ tdcctl::GpxConfig policy_gpx_config(const tdcctl::LinkTiming& timing, double ref
 // Empty too when the STATUS is not in pulse-width mode.
 std::string pulse_width_problem(const tdcctl::Response& status, double refclk_hz, timestamp_t max_width_ps);
 
-// "Release 3 (design 0x54440003)", "Release 2 (...)", "Release 1 (...)" or "unknown design ...".
+// "Release 4 (design 0x54440004)", "Release 3 (...)", "Release 2 (...)", "Release 1 (...)" or "unknown design ...".
 std::string release_name(std::uint32_t design_version);
 // The records a run would use with this STATUS and TdcOptions::compact mode:
 // "compact 4-byte records" or "64-bit records (why)".
@@ -170,6 +170,11 @@ public:
     const std::string& usb_speed() const { return usb_speed_; }
     // USB buffering in effect ("64 x 4 KiB in flight, 4096 x 4 KiB queue"), and why if it is not the one asked for.
     const std::string& usb_note() const { return usb_note_; }
+    // What the open found on the board that is worth reporting (empty: nothing):
+    // fault bits of its first STATUS (e.g. the USB link was lost since the FPGA
+    // reset), a run still streaming that the open stopped, bytes that were not
+    // frames.  For diagnosing a lost connection after the fact.
+    const std::vector<std::string>& open_notes() const { return open_notes_; }
     bool simulated() const { return fake_ != nullptr; }
     int compact_mode() const { return compact_mode_; }   // TdcOptions::compact after DANTAGGER_COMPACT
 
@@ -219,6 +224,7 @@ private:
     std::string serial_;
     std::string usb_speed_;
     std::string usb_note_;
+    std::vector<std::string> open_notes_;
     std::string state_dir_;
     std::string setup_action_;
     std::string setup_message_;

@@ -1,8 +1,8 @@
 #pragma once
 
 // Software stand-in for the TDC firmware (--simulate and the host tests),
-// release 3 by default (`release2()` / `release1()` turn it into release 2 /
-// 1).  Compact runs go through CompactPacker, the software copy of the
+// release 4 by default (`release3()` / `release2()` / `release1()` turn it
+// into release 3 / 2 / 1).  Compact runs go through CompactPacker, the software copy of the
 // FPGA's packer.
 // Protocol-level only, not a timing model: it applies the command rules of
 // PROTOCOL.md (GPX2 rules through the host's own gpx_rule_violation, so the
@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdint>
@@ -34,6 +35,11 @@ public:
     // ---- Test controls ----
     bool aw_present{true};
     bool drop_next_response{false};
+    // A link that stopped passing data (the board hang of 2026-12-08): writes
+    // are accepted and lost, reads return nothing.
+    std::atomic<bool> wedged{false};
+    // Commands are accepted and lost, but a run keeps streaming.
+    std::atomic<bool> ignore_commands{false};
     bool realtime{false};              // reads sleep (GUI demo pace)
     bool corrupt_gpx_readback{false};  // CONFIGURE fails with a mismatch
     double eye_bad_lo{0.214};          // where in the bit period the test pattern fails
@@ -83,6 +89,9 @@ public:
 
     void release1() { timing = LinkTiming::release1(); }
     void release2() { timing.design = kDesignVersionR2; }
+    void release3() { timing.design = kDesignVersionR3; }
+    // Release 4's link-stall record, fields 113-118 (tests set it).
+    std::array<std::uint32_t, 6> stall_fields{};
 
     FakeFpga() {
         aw.fill(0);
@@ -95,6 +104,7 @@ public:
     void close() noexcept override {}
 
     au2ft601::IoResult write(const std::uint8_t* source, std::size_t size, std::uint32_t) override {
+        if (wedged || ignore_commands) return {au2ft601::IoStatus::ok, size, 0, {}};
         in_.insert(in_.end(), source, source + size);
         while (in_.size() >= au2ft601::kFrameSize) {
             Frame frame{};
@@ -106,6 +116,10 @@ public:
     }
 
     au2ft601::IoResult read(std::uint8_t* destination, std::size_t capacity, std::uint32_t timeout_ms) override {
+        if (wedged) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<std::uint32_t>(timeout_ms, 10)));
+            return {au2ft601::IoStatus::timeout, 0, 0, {}};
+        }
         if (running_ || draining_) advance(read_step_us);
         if (out_.empty()) {
             if (realtime) std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
@@ -553,7 +567,8 @@ private:
         if (drop_next_response) { drop_next_response = false; return; }
         if (opcode == 0) opcode = command.pattern_or_opcode;
         std::array<std::uint32_t, kResponseFields> f{};
-        const int n_fields = timing.compact_supported() ? kResponseFields : timing.release2() ? kResponseFieldsR2 : kResponseFieldsR1;
+        const int n_fields = timing.stall_record() ? kResponseFields : timing.compact_supported() ? kResponseFieldsR3
+                             : timing.release2() ? kResponseFieldsR2 : kResponseFieldsR1;
         auto put64 = [&](std::size_t i, std::uint64_t v) { f[i] = static_cast<std::uint32_t>(v); f[i + 1] = static_cast<std::uint32_t>(v >> 32U); };
         auto pack = [](const std::uint8_t* b) { return static_cast<std::uint32_t>(b[0]) | (static_cast<std::uint32_t>(b[1]) << 8U) | (static_cast<std::uint32_t>(b[2]) << 16U) | (static_cast<std::uint32_t>(b[3]) << 24U); };
         f[0] = opcode; f[1] = timing.design; f[2] = 0; f[3] = cmd_ok; f[4] = cmd_bad; f[5] = led_mask;
@@ -604,6 +619,8 @@ private:
             f[111] = static_cast<std::uint32_t>(std::min<std::uint64_t>(packer_.invalid(), 0xFFFFFFFFU));
             f[112] = compact_ ? 2U : 1U;
         }
+        if (timing.stall_record())
+            for (std::size_t i = 0; i < stall_fields.size(); ++i) f[113 + i] = stall_fields[i];
         std::vector<std::uint8_t> payload(4U * static_cast<std::size_t>(n_fields));
         for (std::size_t i = 0; i < static_cast<std::size_t>(n_fields); ++i)
             for (std::size_t b = 0; b < 4; ++b) payload[4 * i + b] = static_cast<std::uint8_t>(f[i] >> (8U * b));

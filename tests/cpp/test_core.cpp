@@ -178,13 +178,14 @@ static std::vector<timestamp_t> run_stream(Tagger& tagger, timestamp_t duration,
 // the frame allows them (12-24 index bits, <= 18 stop bits) unless `compact`
 // is 0.
 static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t jitter_ps, double rate_hz,
-                    timestamp_t silence_ps, std::uint64_t drop_every, int release = 3, int compact = -1) {
+                    timestamp_t silence_ps, std::uint64_t drop_every, int release = 4, int compact = -1) {
     const bool release1 = release == 1;
     const auto dir = std::filesystem::temp_directory_path() / ("dantagger_test_state_" + std::to_string(getpid()));
     TdcBackend::simulate_unplug();
     auto& fake = TdcBackend::simulated_fpga();
     if (release == 1) fake.release1();
     if (release == 2) fake.release2();
+    if (release == 3) fake.release3();
     fake.gpx_ppm = ppm;
     fake.latency_ps = 600000;
     fake.latency_jitter_ps = jitter_ps;
@@ -220,7 +221,7 @@ static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t ji
     o.compact = compact;
     const int want_ref = ref_bits != 0 ? ref_bits : 24;
     const int want_stop = ref_bits == 0 ? (release1 ? 20 : 18) : o.stop_bits;
-    const bool want_compact = release == 3 && compact != 0 && want_ref >= 12 && want_stop <= 18;
+    const bool want_compact = release >= 3 && compact != 0 && want_ref >= 12 && want_stop <= 18;
     Tagger tagger(std::make_unique<TdcBackend>(o));
     {
         auto& b = static_cast<TdcBackend&>(tagger.backend());
@@ -230,7 +231,8 @@ static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t ji
         CHECK(st.lvds.ddr == !release1);
         CHECK(st.design_version == (release == 1   ? tdcctl::kDesignVersionR1
                                     : release == 2 ? tdcctl::kDesignVersionR2
-                                                   : tdcctl::kDesignVersionR3));
+                                    : release == 3 ? tdcctl::kDesignVersionR3
+                                                   : tdcctl::kDesignVersionR4));
     }
     const timestamp_t duration = 6'000'000'000 + silence_ps;
     std::vector<std::int32_t> chans;
@@ -298,13 +300,15 @@ static void test_hardware_path() {
     hw_case("16-bit index, 2 s silence, -60 ppm", 16, -60.0, 1'000'000, 20000, 2'000'000'000'000, 0);
     hw_case("16-bit index, 30 s silence, +100 ppm", 16, 100.0, 1'000'000, 20000, 30'000'000'000'000, 0);
     hw_case("FPGA drops every 9th event", 16, 0.0, 0, 200000, 0, 9);
-    // Release 3 frame policy: 24 + 18 bits, 250 MHz DDR, 8 ns coarse ticks, compact records.
+    // Release 3 frame policy (releases 3 and 4; the simulated FPGA is release 4): 24 + 18 bits,
+    // 250 MHz DDR, 8 ns coarse ticks, compact records.
     hw_case("R3 policy (24+18), no drift", 0, 0.0, 0, 50000, 0, 0);
     hw_case("R3 policy, -95 ppm, 1 MHz/ch, 1 us jitter", 0, -95.0, 1'000'000, 1e6, 0, 0);
     hw_case("R3 policy, 30 s silence, +100 ppm", 0, 100.0, 1'000'000, 20000, 30'000'000'000'000, 0);
     hw_case("R3 policy, FPGA drops every 7th", 0, 0.0, 0, 200000, 0, 7);
     hw_case("R3 policy, 4 MHz/ch, +50 ppm, 1 us jitter", 0, 50.0, 1'000'000, 4e6, 0, 0);
     hw_case("R3 policy, compact off, -95 ppm, 1 MHz/ch", 0, -95.0, 1'000'000, 1e6, 0, 0, 3, 0);
+    hw_case("R3 image (0x54440003), compact, no drift", 0, 0.0, 0, 50000, 0, 0, 3);
     // Release 2 (64-bit records only), same policy.
     hw_case("R2 policy (24+18), no drift", 0, 0.0, 0, 50000, 0, 0, 2);
     hw_case("R2 policy, 30 s silence, +100 ppm", 0, 100.0, 1'000'000, 20000, 30'000'000'000'000, 0, 2);
@@ -392,12 +396,12 @@ static void test_lifecycle() {
         CHECK(st.design_version == tdcctl::kDesignVersionR1 && !st.lvds.ddr && st.lvds.ref_bits == 24 && st.lvds.stop_bits == 20);
     }
     CHECK(std::filesystem::exists(dir / "SIMULATED-FPGA.json") && std::filesystem::exists(dir / "SIMULATED-FPGA.release2.json"));
-    TdcBackend::simulate_unplug();   // release 3 loaded again (it shares release 2's state file)
+    TdcBackend::simulate_unplug();   // the newest release loaded again (it shares release 2's state file)
     {
         TdcBackend b(o);
         CHECK(b.setup_action() == "calibrated");
         const auto st = b.last_status();
-        CHECK(st.design_version == tdcctl::kDesignVersionR3 && !st.lvds.ddr && st.lvds.divider_code() == 1);
+        CHECK(st.design_version == tdcctl::kDesignVersion && !st.lvds.ddr && st.lvds.divider_code() == 1);
     }
     std::filesystem::remove_all(dir);
 }
@@ -518,8 +522,8 @@ static void test_saved_streams() {
                     mode == 0 ? "recorded from run start" : mode == 1 ? "recorder joined mid-run" : "2 ms time limit",
                     live.size(), got.size(), static_cast<unsigned long long>(prog.records), prog.seconds, matched);
         CHECK(info.have_sidecar && info.ref_bits == 24 && info.stop_bits == 18 && info.ddr && info.coarse_tick_ns == 8.0);
-        // Release 3 sent compact records; the file holds 64-bit ones and says so.
-        CHECK(info.design_version == tdcctl::kDesignVersionR3 && info.record_format == 2 &&
+        // The newest release sent compact records; the file holds 64-bit ones and says so.
+        CHECK(info.design_version == tdcctl::kDesignVersion && info.record_format == 2 &&
               info.coarse_uncertainty_ticks == tdcctl::kTimeMarkTicks + 16);
         CHECK(prog.lost == 0 && prog.error.empty());
         CHECK(same);
@@ -1042,6 +1046,59 @@ static void test_pulse_width_sim_and_file() {
     std::filesystem::remove_all(dir);
 }
 
+// A run that fails is reported with its own failure first, and the
+// follow-up timeouts (the recovery STOP, switching LCLKIN off) after it
+// (2026-12-08: the app showed only "no response from the FPGA within 3000 ms"
+// from the STATUS that switches LCLKIN off).  Takes ~10 s: the default
+// timeouts (2 s silence, 5 s STOP, 3 s STATUS).
+static void test_failure_report() {
+    const auto dir = std::filesystem::temp_directory_path() / ("dantagger_test_fail_" + std::to_string(getpid()));
+    TdcBackend::simulate_unplug();
+    auto& fake = TdcBackend::simulated_fpga();
+    fake.event_source = nullptr;
+    fake.inject_stray(100);   // reported by the open
+    fake.stall_fields = {1, (7U << 16U) | 0x4AU, 70'000'000U, 0, 55, 70'000'000U};   // a stall before (release 4)
+    TdcOptions o;
+    o.simulate_fpga = true;
+    o.state_dir = dir.string();
+    Tagger tagger(std::make_unique<TdcBackend>(o));
+    {
+        const auto& notes = static_cast<TdcBackend&>(tagger.backend()).open_notes();
+        bool stray = false, stall = false;
+        for (const auto& n : notes) {
+            stray |= n.find("100 bytes that were not frames were discarded") != std::string::npos;
+            stall |= n.find("1 USB link stall since") != std::string::npos && n.find("never ended") != std::string::npos;
+        }
+        CHECK(stray);
+        CHECK(stall);
+    }
+    fake.stall_fields = {};
+    int reads = 0;   // the receiving thread only
+    fake.event_source = [&](std::uint64_t, std::uint64_t, std::vector<std::pair<std::uint64_t, int>>&) {
+        if (++reads == 20) fake.wedged = true;   // the link stops passing data mid-run
+    };
+    auto stream = std::make_shared<TimeTagStream>(1'000'000, std::vector<int>{1, 2, 3, 4});
+    tagger.engine().add(stream, false);
+    tagger.engine().start({stream.get()}, 600'000'000'000'000, true);
+    std::string error;
+    for (int i = 0; i < 300 && error.empty(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        error = tagger.engine().error();
+    }
+    std::printf("  %s\n", error.c_str());
+    CHECK(error.rfind("streaming from the TDC board failed (after ", 0) == 0);
+    CHECK(error.find("no frames from the FPGA for 2000 ms during the run") != std::string::npos);
+    CHECK(error.find("nothing at all arrived from the board") != std::string::npos);
+    CHECK(error.find("Then the STOP sent after the failure got no answer within 5000 ms") != std::string::npos);
+    CHECK(error.find("Then switching LCLKIN off failed: no response to STATUS") != std::string::npos);
+    fake.wedged = false;
+    tagger.engine().remove(stream.get());
+    tagger.close();
+    fake.event_source = nullptr;
+    TdcBackend::simulate_unplug();
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
     std::printf("saved tag streams (recorder -> file backend)\n");
     test_saved_streams();
@@ -1055,6 +1112,8 @@ int main() {
     test_merger();
     std::printf("lifecycle\n");
     test_lifecycle();
+    std::printf("failure report (simulated FPGA, ~10 s)\n");
+    test_failure_report();
     std::printf("pulse width (measurement)\n");
     test_pulse_width_measurement();
     std::printf("pulse-width mode (simulated FPGA)\n");
