@@ -40,7 +40,8 @@ record; for app work read Dantagger-App's AGENTS.md.
   and **the app must not need Python**; (3) version checks between app and
   library; (4) the app repository is **public** (`dwsorensen/Dantagger-App`,
   created by the user), (5) with the app's git history. Done on branch
-  `library-split` (see Decisions, "Library split"); Dantagger-App pushed.
+  `library-split` (see Decisions, "Library split"), merged into `main` and
+  pushed (user request); Dantagger-App pushed.
 - 2026-12-08: Countrate: "I only want the channels to show the largest text
   which is the current countrate. Remove the cumulative count total and also
   the avg / spread metrics. Push to remote and rebuild". Done: a tile shows
@@ -600,3 +601,4 @@ record; for app work read Dantagger-App's AGENTS.md.
   the core, `TdcBackend::list_serials()`, tests on an installed package. The
   app, `icon.png` and the GUI third-party code moved to Dantagger-App with
   their history (pushed). README, provenance, the release-2 procedure note.
+- 2026-12-09: `library-split` merged into `main` and pushed (user request).
