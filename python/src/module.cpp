@@ -141,6 +141,26 @@ PYBIND11_MODULE(_dantagger, mod) {
                  auto* b = dynamic_cast<TdcBackend*>(&t.backend());
                  return b ? b->setup_message() : std::string();
              })
+        .def(
+            "reset_usb",
+            [](Tagger& t) {
+                // Release 5 RESET_USB (TdcBackend::reset_usb), as the app's "Reset USB link":
+                // refused while a measurement runs; the FPGA's state is kept.
+                auto* b = dynamic_cast<TdcBackend*>(&t.backend());
+                if (!b) throw DeviceError("only a TDC board has a USB link to reset");
+                std::string text;
+                t.exclusive("USB reset", [&] { text = b->reset_usb(); }, false);
+                // The board answers again: a failure the wedged link caused (a run
+                // that ended with "THE TDC DEVICE FAILED") no longer blocks new runs.
+                t.engine().clear_error();
+                return text;
+            },
+            py::call_guard<py::gil_scoped_release>())
+        .def("usable",
+             [](Tagger& t) {
+                 auto* b = dynamic_cast<TdcBackend*>(&t.backend());
+                 return b ? b->usable() : !t.closed();
+             })
         .def("take_warnings", [](Tagger& t) { return t.log().take(); })
         .def("dropped_total", [](Tagger& t) { return t.log().dropped(); })
         .def("overflow_intervals", [](Tagger& t) { return t.log().overflow_intervals(); })
@@ -216,8 +236,13 @@ PYBIND11_MODULE(_dantagger, mod) {
         d["dac"] = std::vector<int>(f.dac.begin(), f.dac.end());
         d["wiper"] = std::vector<int>(f.wiper.begin(), f.wiper.end());
         d["dropped_total"] = f.dropped_total();
+        d["usb_resets_done"] = f.usb_resets_done;
+        d["wedged"] = static_cast<bool>(f.wedged);
         return d;
     });
+    // The USB link stops passing data (RESET_USB on a release 5 image clears it).
+    mod.def("sim_fpga_wedge", [](bool wedged) { TdcBackend::simulated_fpga().wedged = wedged; }, py::arg("wedged") = true);
+    mod.def("sim_fpga_release4", [] { TdcBackend::simulated_fpga().release4(); });
 
     // ---- measurements ----------------------------------------------------------
     py::class_<Handle>(mod, "Measurement")

@@ -124,3 +124,66 @@ def test_settings_blocked_while_running(board):
     s.stop()
     t.setTriggerLevel(1, 0.2)
     TT.freeTimeTagger(t)
+
+
+def _capture_rate(t, seconds=0.2):
+    s = TT.SynchronizedMeasurements(t)
+    cr = TT.Countrate(s.getTagger(), [1])
+    s.startFor(int(seconds * 1e12))
+    assert s.waitUntilFinished(20000)
+    return cr.getData()[0]
+
+
+def test_reset_usb_on_request(board):
+    """resetUsb() (release 5 RESET_USB): the FT601 is reset, the board reopened,
+    settings kept; refused while measuring."""
+    t = open_board(board)
+    t.setTriggerLevel(2, 0.25)
+    dac = core.sim_fpga_state()["dac"]
+    text = t.resetUsb()
+    st = core.sim_fpga_state()
+    assert "RESET_USB" in text and st["usb_resets_done"] == 1
+    assert t.isUsable() and st["dac"] == dac and t.getTriggerLevel(2) == pytest.approx(0.25, abs=1e-4)
+    assert abs(_capture_rate(t) - 20000) < 3000
+
+    s = TT.SynchronizedMeasurements(t)
+    cr = TT.Countrate(s.getTagger(), [1])
+    s.startFor(int(5e12))
+    with pytest.raises(TT.SettingsBusyError):
+        t.resetUsb()
+    s.stop()
+    del cr
+    TT.freeTimeTagger(t)
+
+
+def test_reset_usb_recovers_a_run_lost_to_a_wedged_link(board):
+    """The link stops passing data during a run: the run fails; resetUsb() brings
+    the board back and clears that failure, so the next run works."""
+    t = open_board(board)
+    s = TT.SynchronizedMeasurements(t)
+    cr = TT.Countrate(s.getTagger(), [1])
+    s.startFor(int(60e12))
+    import time
+    while not t._t.streaming():
+        time.sleep(0.005)
+    core.sim_fpga_wedge()
+    with pytest.raises(TT.DeviceError, match="nothing at all arrived"):
+        s.waitUntilFinished(30000)              # the run failed
+    assert t._t.error()
+    del cr, s
+    t.resetUsb()
+    st = core.sim_fpga_state()
+    assert not st["wedged"] and st["usb_resets_done"] == 1
+    assert not t._t.error() and t.isUsable()
+    assert abs(_capture_rate(t) - 20000) < 3000
+    TT.freeTimeTagger(t)
+
+
+def test_reset_usb_refused_before_release_5(board):
+    t = open_board(board)
+    core.sim_fpga_release4()
+    _capture_rate(t, 0.01)                      # the backend learns the design from its STATUS
+    with pytest.raises(TT.DeviceError, match="has no RESET_USB"):
+        t.resetUsb()
+    assert t.isUsable()
+    TT.freeTimeTagger(t)

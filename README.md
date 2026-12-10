@@ -210,7 +210,10 @@ and enumerates again). Dantagger:
   for the device to come back (a new USB device number; at most 10 s),
   reopen, try again. With release 4 or older images RESET_USB does nothing
   and the open fails with the reason (replug the Ft+ cable);
-- `TdcBackend::reset_usb()` on request (the app's "Reset USB link"), and
+- `TdcBackend::reset_usb()` on request (the app's "Reset USB link"), in
+  Python `tagger.resetUsb()` (refused while a measurement runs; clears the
+  failure of a run the wedged link ended; `tagger.isUsable()` is False if the
+  board did not come back: free it and create it again), and
   `tdcctl reset-usb` (works when the board answers nothing).
 
 All of it works at USB 2 (480 Mb/s) as at USB 3.

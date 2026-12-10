@@ -46,7 +46,7 @@ __all__ = [
     "setHighResolution", "setPulseWidthMode", "PulseWidth", "DeviceError", "SettingsBusyError", "setLogger", "getVersion",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 CHANNEL_UNUSED = -134217728
 CHANNEL_UNUSED_OLD = -1   # name exists in old Swabian releases; never treated as a channel here
 NUM_CHANNELS = 4
@@ -459,6 +459,24 @@ class TimeTagger:
             "pulse_width_mode": self.getPulseWidthMode(),
             "max_pulse_width": self.getMaxPulseWidth(),
         })
+
+    def resetUsb(self):
+        """Dantagger: reset the board's USB link (TDC firmware release 5 and later).
+
+        The FPGA resets the FT601, which leaves USB and enumerates again; the
+        board is then reopened and synchronised. For a link that no longer
+        passes data, instead of replugging the Ft+ USB cable. The FPGA's state
+        (GPX2 configuration, calibration, comparator settings) is kept.
+        Refused (SettingsBusyError) while a measurement runs. Returns a
+        description of what was done. Raises DeviceError for an image before
+        release 5 (replug the cable) or if the board did not come back; after
+        the latter isUsable() is False: free the tagger and create it again.
+        """
+        return self._t.reset_usb()
+
+    def isUsable(self):
+        """Dantagger: False after a resetUsb() that left the board closed."""
+        return bool(self._t.usable())
 
     def getOverflows(self):
         """Dantagger: events lost in FPGA overflows since the board was opened."""

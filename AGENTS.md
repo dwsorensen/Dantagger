@@ -27,6 +27,19 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## User instructions
 
+- 2026-12-10: "change the library to include a usb reset function, rebuild
+  commit and push". Done: Python `tagger.resetUsb()` (binding `reset_usb`:
+  `Tagger::exclusive`, refused while a measurement runs, then
+  `TdcBackend::reset_usb`) and `tagger.isUsable()`; after a successful reset
+  the engine's failure is cleared (`Engine::clear_error`, unused until now), so
+  a run lost to the wedged link does not block the next one. Test helpers
+  `sim_fpga_wedge`, `sim_fpga_release4`, `usb_resets_done` / `wedged` in
+  `sim_fpga_state`. Library 0.2.1 (patch: same soname, no app rebuild). Found
+  on the way: `waitUntilFinished` returns while the run's teardown (STOP,
+  LCLKIN off) may still be under way; a link that wedges then fails the
+  teardown and leaves the engine failed (cleared by `resetUsb`). The app's
+  "Reset USB link" (`Device::reset_usb`) does not clear the engine error:
+  not checked whether the app recovers otherwise.
 - 2026-12-10 (TDC_Firmware): "get going on release 5 which implements those
   changes [STOP through a stall, RESET_USB, a usable longest-wait field], and
   update Dantagger to support release 5 ... backwards compatible with release
@@ -437,6 +450,7 @@ record; for app work read Dantagger-App's AGENTS.md.
 |---|---|
 | Copy, provenance, build (`build.py`) | Done; `docs/PROVENANCE.md`, `docs/copied_sha256.txt` |
 | Host library tests (TDC_Firmware) | 194 checks PASS 2026-12-10 (release 5: fields 119-124, RESET_USB incl. a bad argument and a wedged link, a run ended by a STOP in a stall, sync draining a run left streaming; release 4 pinned with `release4()`, its RESET_USB = BAD_COMMAND), with compact records (packer/expander round trip, bad streams, frames, FakeFpga runs, refusals); ASan/UBSan last run 2026-12-03 |
+| Python USB reset | 2026-12-10: `resetUsb()` / `isUsable()`; `test_fpga_sim.py` 8 PASS (on request with settings kept, refused while measuring, a run lost to a wedged link recovered, refused by a release 4 image); core 4,494,033 checks PASS; Python suite 36 PASS + 6 skipped, the 6 SDE-dependent tests fail on the lab PC (no `~/dws/SDE`, same before the change). Not on the board |
 | Release 5 host support | 2026-12-10: core 4,494,033 checks PASS (new: USB reset on open and on request, release 4 wedged: the open fails with the reason; an R4 image case); Python `test_fpga_sim.py` + `test_script_flows.py` 10 PASS; Dantagger-App self-test 36 steps PASS against `build/`. Not on the board |
 | Pulse-width mode | Implemented 2026-12-03 (core, Python, app; branch `pulse-width-mode`, merged into `main` 2026-12-07). C++: PulseWidth pairing/statistics/gaps; simulated FPGA in the mode with exact widths (37.777 ns, 1.234 us, 25.001 ns with +80 ppm and 1 us latency jitter, 400 us held), late detection (400 us pulses, 10 us max), refusal with a 6-bit index, lifecycle; signal simulator (20 ns +- 30 ps); recording -> replay keeps the mode. Python `tests/test_pulse_width.py` 6 PASS. App self-test steps 26-27 (12.5 ns pulses: mean 12 499.47 ps, fit sigma 15.0 ps). **Not on the board yet** (open item 9) |
 | Core C++ tests | 4,493,997 checks PASS 2026-12-03 (also ASan/UBSan; every normal-mode hardware case also checks that no tag arrives late): pulse-width mode (above), coincidence virtual channels (chunking invariance, run gap and overflow resets, numbering), release-3 (compact and 64-bit), release-2 and release-1 policy frames on the simulated FPGA, windows across run gaps, recorder -> file backend round trip (from run start, joined mid-run, time limit) |
