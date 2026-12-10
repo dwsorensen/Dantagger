@@ -90,6 +90,22 @@ std::optional<std::string> usb_speed_for_serial(const std::string& serial) {
     return speed;
 }
 
+std::optional<std::string> usb_device_id_for_serial(const std::string& serial) {
+    std::error_code error;
+    const std::filesystem::path root{"/sys/bus/usb/devices"};
+    std::optional<std::string> id;
+    for (std::filesystem::directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
+        if (read_line(it->path() / "serial") == serial) {
+            if (id) return std::nullopt;  // ambiguous
+            const auto bus = read_line(it->path() / "busnum");
+            const auto dev = read_line(it->path() / "devnum");
+            if (bus.empty() || dev.empty()) return std::nullopt;
+            id = bus + "-" + dev;
+        }
+    }
+    return id;
+}
+
 ListedDevice require_unique(const std::vector<ListedDevice>& devices, const std::string& serial) {
     const auto count = std::count_if(devices.begin(), devices.end(),
                                      [&](const ListedDevice& d) { return d.serial == serial; });

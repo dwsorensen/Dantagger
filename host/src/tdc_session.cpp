@@ -51,8 +51,9 @@ std::string command_name(const Frame& command) {
 // Ft+ USB cable did).
 const char* kSilentAdvice =
     ". The FT601 (the board's USB chip) took the command, but nothing came back: the USB link or the FT601 is not "
-    "passing data, or the FPGA is not running the TDC image. If it persists, unplug and replug the Ft+ USB cable (the "
-    "FPGA's reset button does not reset the FT601)";
+    "passing data, or the FPGA is not running the TDC image. With TDC firmware release 5, reconnecting resets the "
+    "FT601 (RESET_USB); with older images, unplug and replug the Ft+ USB cable (the FPGA's reset button does not "
+    "reset the FT601)";
 
 }  // namespace
 
@@ -250,10 +251,36 @@ Response Session::transact(const Frame& command, std::uint64_t transaction) {
     if (!response) {
         const bool silent = nothing_arrived(log);
         throw SessionError("no response to " + command_name(command) + " from the FPGA within " +
-                           std::to_string(options_.response_timeout_ms) + " ms: " + describe_wait(log) +
-                           (silent ? kSilentAdvice : ""));
+                               std::to_string(options_.response_timeout_ms) + " ms: " + describe_wait(log) +
+                               (silent ? kSilentAdvice : ""),
+                           silent);
     }
     return *response;
+}
+
+void Session::reset_usb() {
+    // No response (PROTOCOL.md 2.4): the FT601 drops off USB about 1 ms after
+    // the FPGA reads the command.  The write completes when the FT601 has
+    // taken the bytes.
+    write_frame(encode_reset_usb(next_transaction()));
+}
+
+std::size_t Session::drain_pending(std::uint32_t quiet_ms, std::uint32_t limit_ms) {
+    const auto deadline = Clock::now() + std::chrono::milliseconds(limit_ms);
+    std::size_t frames = 0;
+    auto quiet_since = Clock::now();
+    while (Clock::now() < deadline &&
+           std::chrono::duration<double, std::milli>(Clock::now() - quiet_since).count() < quiet_ms) {
+        const auto before = bytes_read_;
+        const std::size_t want = au2ft601::kFrameSize - scanner_.buffered_bytes() % au2ft601::kFrameSize;
+        for (auto& frame : read_frames(options_.drain_read_timeout_ms, std::max<std::size_t>(want, 16 * au2ft601::kFrameSize))) {
+            (void)frame;
+            ++frames;
+        }
+        if (bytes_read_ != before) quiet_since = Clock::now();
+    }
+    stale_frames_ += frames;
+    return frames;
 }
 
 SyncReport Session::sync() {
@@ -262,6 +289,11 @@ SyncReport Session::sync() {
     const auto discarded_before = scanner_.discarded_bytes();
     std::optional<Response> stopped;
     auto log = begin_wait();
+    // Read whatever is waiting before the first STOP (a run another process
+    // left streaming), so the FT601 has room and the FPGA's frames can move:
+    // a STOP written to a board whose output nobody reads may never be
+    // answered (2026-12-10 stall).  write_frame keeps reading while it writes.
+    drain_pending(options_.drain_after_ms * 10, std::min<std::uint32_t>(options_.final_timeout_ms, 1000));
     // STOP ends a run left by another host (its final response arrives first
     // and is discarded); the FPGA discards a partial command after 10 ms, so a
     // retry realigns.
@@ -274,8 +306,9 @@ SyncReport Session::sync() {
     if (!stopped) {
         const bool silent = nothing_arrived(log);
         throw SessionError("the FPGA did not answer STOP after " + std::to_string(options_.sync_attempts) + " attempts (" +
-                           std::to_string(options_.final_timeout_ms) + " ms each): " + describe_wait(log) +
-                           (silent ? kSilentAdvice : ""));
+                               std::to_string(options_.final_timeout_ms) + " ms each): " + describe_wait(log) +
+                               (silent ? kSilentAdvice : ""),
+                           silent);
     }
     report.status = status();
     report.stale_frames = stale_frames_ - stale_before;
@@ -594,6 +627,11 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
         const auto& final = *result.final_response;
         if (final.status != Status::ok || final.stream.streaming())
             fail("the run did not end stopped (" + status_name(final.status) + ")");
+        else if (final.stall.aborted)   // release 5, PROTOCOL.md 3.5
+            fail("the USB link stalled (the FT601 stopped taking data from the FPGA), so the FPGA ended the run at the "
+                 "STOP and discarded what it had not sent: " + std::to_string(final.stall.abort_frames) +
+                 " DATA frames and " + std::to_string(final.stall.abort_records) + " captured records; " +
+                 std::to_string(result.records) + " records arrived");
         else if (!end_seen)
             fail("the run ended without an END marker");
         else if (request.compact && final.stream.record_format != 2)

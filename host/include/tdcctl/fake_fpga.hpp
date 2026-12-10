@@ -1,8 +1,9 @@
 #pragma once
 
 // Software stand-in for the TDC firmware (--simulate and the host tests),
-// release 4 by default (`release3()` / `release2()` / `release1()` turn it
-// into release 3 / 2 / 1).  Compact runs go through CompactPacker, the software copy of the
+// release 5 by default (`release4()` ... `release1()` turn it into an older
+// release).  Release 5's RESET_USB ends a simulated wedge (as the FT601 reset
+// would) and the run, without a response.  Compact runs go through CompactPacker, the software copy of the
 // FPGA's packer.
 // Protocol-level only, not a timing model: it applies the command rules of
 // PROTOCOL.md (GPX2 rules through the host's own gpx_rule_violation, so the
@@ -36,8 +37,14 @@ public:
     bool aw_present{true};
     bool drop_next_response{false};
     // A link that stopped passing data (the board hang of 2026-12-08): writes
-    // are accepted and lost, reads return nothing.
+    // are accepted and lost (release 5 still acts on RESET_USB), reads
+    // return nothing.
     std::atomic<bool> wedged{false};
+    std::size_t usb_resets_done{0};    // RESET_USB commands acted on (release 5)
+    // Release 5: the next STOP of a run arrives during a link stall, so it
+    // ends the run at once (PROTOCOL.md 3.5): what was not sent is discarded
+    // (no END marker) and the STOP's response says so (fields 121, 122, 124).
+    bool stop_in_stall{false};
     // Commands are accepted and lost, but a run keeps streaming.
     std::atomic<bool> ignore_commands{false};
     bool realtime{false};              // reads sleep (GUI demo pace)
@@ -90,8 +97,11 @@ public:
     void release1() { timing = LinkTiming::release1(); }
     void release2() { timing.design = kDesignVersionR2; }
     void release3() { timing.design = kDesignVersionR3; }
-    // Release 4's link-stall record, fields 113-118 (tests set it).
+    void release4() { timing.design = kDesignVersionR4; }
+    // Release 4's link-stall record, fields 113-118, and release 5's fields
+    // 119-124 (tests set them; field 123 also counts RESET_USB).
     std::array<std::uint32_t, 6> stall_fields{};
+    std::array<std::uint32_t, 6> recovery_fields{};
 
     FakeFpga() {
         aw.fill(0);
@@ -104,12 +114,14 @@ public:
     void close() noexcept override {}
 
     au2ft601::IoResult write(const std::uint8_t* source, std::size_t size, std::uint32_t) override {
-        if (wedged || ignore_commands) return {au2ft601::IoStatus::ok, size, 0, {}};
+        const bool reads_during_wedge = wedged && timing.usb_reset();   // release 5 reads commands in a stall
+        if ((wedged && !reads_during_wedge) || ignore_commands) return {au2ft601::IoStatus::ok, size, 0, {}};
         in_.insert(in_.end(), source, source + size);
         while (in_.size() >= au2ft601::kFrameSize) {
             Frame frame{};
             std::copy_n(in_.begin(), au2ft601::kFrameSize, frame.begin());
             in_.erase(in_.begin(), in_.begin() + static_cast<std::ptrdiff_t>(au2ft601::kFrameSize));
+            if (wedged && !is_usb_reset(frame)) { ++recovery_fields[1]; continue; }   // dropped, field 120
             handle(frame);
         }
         return {au2ft601::IoStatus::ok, size, 0, {}};
@@ -423,6 +435,16 @@ private:
                 return;
             case Opcode::stop:
                 if (!args_ok(0)) { respond(h, Status::bad_argument); return; }
+                if (streaming_now && stop_in_stall && timing.usb_reset()) {
+                    stop_in_stall = false;
+                    recovery_fields[2] = static_cast<std::uint32_t>(pending_.size());   // FIFO records
+                    recovery_fields[3] = 1;                                              // the frame being built
+                    recovery_fields[5] = 1;
+                    pending_.clear();
+                    running_ = draining_ = stop_pending_ = false;
+                    respond(h, Status::ok);
+                    return;
+                }
                 if (streaming_now) {
                     if (stop_pending_) { respond(h, Status::busy); return; }
                     stop_pending_ = true;
@@ -462,6 +484,11 @@ private:
                 break;
             case Opcode::lvds_phase: good_args = args_ok(1) && a[0] < static_cast<std::uint32_t>(timing.phase_steps); break;
             case Opcode::link_test: good_args = args_ok(1) && a[0] >= 1 && a[0] <= kLinkTestMaxWindow; break;
+            case Opcode::reset_usb:   // release 5, allowed at any time
+                if (!timing.usb_reset()) { known = false; break; }
+                if (!args_ok(1) || a[0] != kUsbResetMagic) { respond(h, Status::bad_argument); return; }
+                usb_reset();
+                return;   // no response
             default: known = false; break;
         }
         if (!known) { respond(h, Status::bad_command); return; }
@@ -476,6 +503,7 @@ private:
                     if (rb < 12 || rb > 24 || sb > 18) { respond(h, Status::not_ready); return; }
                 }
                 compact_ = (a[1] & 1U) != 0;
+                recovery_fields[2] = recovery_fields[3] = recovery_fields[5] = 0;   // per run
                 packer_.reset();
                 run_id_ = h.run_id;
                 start_txn_ = h.sequence_or_transaction;
@@ -563,11 +591,35 @@ private:
         respond(h, status);
     }
 
+    static bool is_usb_reset(const Frame& frame) {
+        au2ft601::FrameHeader h;
+        std::string error;
+        return au2ft601::decode_frame(frame, h, error) && h.type == au2ft601::FrameType::command &&
+               h.pattern_or_opcode == static_cast<std::uint32_t>(Opcode::reset_usb) && h.valid_payload_length == 4 &&
+               le32(frame, 64) == kUsbResetMagic;
+    }
+
+    // RESET_USB (PROTOCOL.md 2.4): the FT601 is reset and the link goes down;
+    // the run ends without a final response, buffered data is lost, the
+    // command counters and field 120 restart, the stall record stays.
+    void usb_reset() {
+        ++usb_resets_done;
+        ++recovery_fields[4];
+        wedged = false;
+        running_ = draining_ = stop_pending_ = false;
+        out_.clear();
+        in_.clear();
+        cmd_ok = cmd_bad = 0;
+        recovery_fields[1] = 0;
+        if (stall_fields[0] != 0) stall_fields[1] &= ~1U;   // a stall that lasted until the link went down
+    }
+
     void respond(const au2ft601::FrameHeader& command, Status status, std::uint32_t opcode = 0) {
         if (drop_next_response) { drop_next_response = false; return; }
         if (opcode == 0) opcode = command.pattern_or_opcode;
         std::array<std::uint32_t, kResponseFields> f{};
-        const int n_fields = timing.stall_record() ? kResponseFields : timing.compact_supported() ? kResponseFieldsR3
+        const int n_fields = timing.usb_reset() ? kResponseFields : timing.stall_record() ? kResponseFieldsR4
+                             : timing.compact_supported() ? kResponseFieldsR3
                              : timing.release2() ? kResponseFieldsR2 : kResponseFieldsR1;
         auto put64 = [&](std::size_t i, std::uint64_t v) { f[i] = static_cast<std::uint32_t>(v); f[i + 1] = static_cast<std::uint32_t>(v >> 32U); };
         auto pack = [](const std::uint8_t* b) { return static_cast<std::uint32_t>(b[0]) | (static_cast<std::uint32_t>(b[1]) << 8U) | (static_cast<std::uint32_t>(b[2]) << 16U) | (static_cast<std::uint32_t>(b[3]) << 24U); };
@@ -621,6 +673,8 @@ private:
         }
         if (timing.stall_record())
             for (std::size_t i = 0; i < stall_fields.size(); ++i) f[113 + i] = stall_fields[i];
+        if (timing.usb_reset())
+            for (std::size_t i = 0; i < recovery_fields.size(); ++i) f[119 + i] = recovery_fields[i];
         std::vector<std::uint8_t> payload(4U * static_cast<std::size_t>(n_fields));
         for (std::size_t i = 0; i < static_cast<std::size_t>(n_fields); ++i)
             for (std::size_t b = 0; b < 4; ++b) payload[4 * i + b] = static_cast<std::uint8_t>(f[i] >> (8U * b));

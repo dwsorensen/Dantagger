@@ -2,8 +2,9 @@
 
 // TDC firmware protocol (PROTOCOL.md; designs 0x54440001 = release 1,
 // 0x54440002 = release 2, 0x54440003 = release 3 (release 2 plus compact
-// records) and 0x54440004 = release 4 (release 3 plus the link-stall record,
-// fields 113-118), told apart by the response): command encoding,
+// records), 0x54440004 = release 4 (release 3 plus the link-stall record,
+// fields 113-118) and 0x54440005 = release 5 (release 4 plus STOP through a
+// stall and RESET_USB, fields 118-124), told apart by the response): command encoding,
 // response decoding, the GPX2 configuration builder (with the same board
 // rules the FPGA enforces), event-record decoding and time unwrapping, and the
 // comparator unit conversions (unchanged from Comparator_Control's cmpctl).
@@ -41,6 +42,7 @@ enum class Opcode : std::uint32_t {
     lvds_set = 0x40,
     lvds_phase = 0x41,
     link_test = 0x42,
+    reset_usb = 0x50,       // release 5: pulses the FT601's reset (no response)
     run_complete = 0x101,   // response only
 };
 
@@ -57,9 +59,13 @@ constexpr std::uint32_t kDesignVersionR1 = 0x54440001;
 constexpr std::uint32_t kDesignVersionR2 = 0x54440002;
 constexpr std::uint32_t kDesignVersionR3 = 0x54440003;
 constexpr std::uint32_t kDesignVersionR4 = 0x54440004;
-constexpr std::uint32_t kDesignVersion = kDesignVersionR4;   // newest (the simulated FPGA's default)
-constexpr int kResponseFields = 119;              // release 4; release 3 sends 113, release 2 111, release 1 109 (the rest read 0)
+constexpr std::uint32_t kDesignVersionR5 = 0x54440005;
+constexpr std::uint32_t kDesignVersion = kDesignVersionR5;   // newest (the simulated FPGA's default)
+constexpr int kResponseFields = 125;              // release 5; release 4 sends 119, release 3 113, release 2 111, release 1 109 (the rest read 0)
+constexpr int kResponseFieldsR4 = 119;
 constexpr int kResponseFieldsR3 = 113;
+// RESET_USB (release 5, PROTOCOL.md 2.4): argument 0 must be this ("USBR").
+constexpr std::uint32_t kUsbResetMagic = 0x55534252;
 constexpr int kResponseFieldsR2 = 111;
 constexpr double kFtCycleSeconds = 15e-9;         // the FT601 bus clock, 66.67 MHz (stall record units)
 constexpr int kResponseFieldsR1 = 109;
@@ -83,7 +89,7 @@ constexpr double kCoarseTickNsR1 = 10.0;          // release 1 coarse time: 100 
 // fields 108-110).  Times in the FPGA: coarse ticks = LINK_TEST cycles =
 // lclk_rx periods; a lane is sampled every sample_ps.
 struct LinkTiming {
-    std::uint32_t design{kDesignVersionR4};
+    std::uint32_t design{kDesignVersionR5};
     double lclk_max_mhz{250.0};        // LCLKIN at divider code 0
     double coarse_tick_ns{8.0};
     int phase_steps{224};              // LVDS_PHASE positions (0 .. phase_steps - 1)
@@ -91,10 +97,14 @@ struct LinkTiming {
 
     static LinkTiming release1() { return {kDesignVersionR1, 100.0, 10.0, 560, 10000.0}; }
     // Release 2's clocking (fields 108-110, DDR): releases 2 and 3.
-    bool release2() const { return design == kDesignVersionR2 || design == kDesignVersionR3 || design == kDesignVersionR4; }
+    bool release2() const {
+        return design == kDesignVersionR2 || design == kDesignVersionR3 || design == kDesignVersionR4 || design == kDesignVersionR5;
+    }
     bool ddr_supported() const { return release2(); }
-    bool compact_supported() const { return design == kDesignVersionR3 || design == kDesignVersionR4; }
-    bool stall_record() const { return design == kDesignVersionR4; }
+    bool compact_supported() const { return design == kDesignVersionR3 || design == kDesignVersionR4 || design == kDesignVersionR5; }
+    bool stall_record() const { return design == kDesignVersionR4 || design == kDesignVersionR5; }
+    // Release 5: STOP gets through a stall, RESET_USB, fields 118-124.
+    bool usb_reset() const { return design == kDesignVersionR5; }
     int max_bit_phase(int divider_code, bool ddr) const { return samples_per_bit(divider_code, ddr) - 1; }
     double lclkin_mhz(int divider_code) const { return lclk_max_mhz / (1 << divider_code); }
     // Samples the FPGA takes per GPX2 bit: release 1 one per 10 ns (SDR
@@ -259,14 +269,26 @@ struct StreamState {
 // Release 4: the link-stall record (fields 113-118, PROTOCOL.md 4).  A stall
 // is a frame waiting while the FT601 refuses data (TXE_N high) for 0.5 s or
 // more.  The record survives the link going down and the FPGA's reset
-// button; only reconfiguring the FPGA clears it.
+// button; only reconfiguring the FPGA clears it.  Release 5 adds fields
+// 119-124 (PROTOCOL.md 3.5) and changes field 118's meaning.
 struct StallRecord {
-    bool present{false};               // the image keeps the record (release 4)
+    bool present{false};               // the image keeps the record (releases 4 and 5)
+    bool release5{false};              // fields 119-124 present, field 118 with release 5's meaning
     std::uint32_t count{0};            // stalls since the FPGA was configured
     std::uint32_t flags{0};            // field 114 (the last stall)
     std::uint64_t cycles{0};           // the last stall's length, FT cycles
     std::uint32_t frames{0};           // DATA frames of the run sent before it
-    std::uint32_t max_wait_cycles{0};  // longest TXE_N wait with a frame to send, any length
+    // Field 118.  Release 4: the longest TXE_N wait with a frame to send, the
+    // current one included (saturates at 2^32 - 1 = 64.4 s).  Release 5: the
+    // longest wait that ended before it became a stall.
+    std::uint32_t max_wait_cycles{0};
+    // Release 5 (fields 119-124).
+    std::uint32_t pre_wait_cycles{0};  // field 118 when the last stall began
+    std::uint32_t unanswered{0};       // commands dropped / responses discarded during stalls since the link came up
+    std::uint32_t abort_records{0};    // event-FIFO records discarded by a STOP during a stall (current or last run)
+    std::uint32_t abort_frames{0};     // DATA frames discarded by it
+    std::uint32_t usb_resets{0};       // RESET_USB requests since the FPGA was configured
+    bool aborted{false};               // the current or last run was ended by a STOP during a stall
 
     bool ended() const { return (flags & 1U) != 0; }          // it ended with the link up
     bool in_burst() const { return (flags & 2U) != 0; }       // part-way through sending a frame
@@ -278,6 +300,7 @@ struct StallRecord {
     int words() const { return static_cast<int>((flags >> 16U) & 0x3FFU); }
     double seconds() const { return static_cast<double>(cycles) * kFtCycleSeconds; }
     double max_wait_seconds() const { return static_cast<double>(max_wait_cycles) * kFtCycleSeconds; }
+    double pre_wait_seconds() const { return static_cast<double>(pre_wait_cycles) * kFtCycleSeconds; }
 };
 
 struct Response {
@@ -338,6 +361,7 @@ std::string describe_gpx_config(const std::array<std::uint8_t, kGpxRegisters>& r
 
 // ---- Command frames ---------------------------------------------------------
 Frame encode_simple(Opcode opcode, std::uint64_t transaction);          // no payload
+Frame encode_reset_usb(std::uint64_t transaction);                      // release 5 RESET_USB (no response)
 Frame encode_start(std::uint64_t run_id, std::uint64_t transaction, std::uint32_t window_us, bool compact = false);
 Frame encode_set_leds(std::uint64_t transaction, std::uint8_t mask);
 Frame encode_thresholds(std::uint64_t transaction, unsigned mask, const std::array<std::uint16_t, kChannels>& codes);
@@ -484,6 +508,9 @@ std::string describe_first_error(std::uint32_t first_error);
 std::string describe_faults(std::uint32_t fault_bits);
 // The stall record in words; empty when the image has none or saw no stall.
 std::string describe_stalls(const StallRecord& stall);
+// Release 5: what the FPGA did about stalls (commands dropped, a run ended
+// by a STOP during a stall, RESET_USB requests); empty when nothing.
+std::string describe_stall_recovery(const StallRecord& stall);
 std::string describe_gpx_error(std::uint16_t last_error);
 
 }  // namespace tdcctl

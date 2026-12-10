@@ -200,7 +200,8 @@ std::string pulse_width_problem(const tdcctl::Response& st, double refclk_hz, ti
 
 std::string release_name(std::uint32_t design_version) {
     char buf[96];
-    if (design_version == tdcctl::kDesignVersionR4) std::snprintf(buf, sizeof buf, "Release 4 (design 0x%08X)", design_version);
+    if (design_version == tdcctl::kDesignVersionR5) std::snprintf(buf, sizeof buf, "Release 5 (design 0x%08X)", design_version);
+    else if (design_version == tdcctl::kDesignVersionR4) std::snprintf(buf, sizeof buf, "Release 4 (design 0x%08X)", design_version);
     else if (design_version == tdcctl::kDesignVersionR3) std::snprintf(buf, sizeof buf, "Release 3 (design 0x%08X)", design_version);
     else if (design_version == tdcctl::kDesignVersionR2) std::snprintf(buf, sizeof buf, "Release 2 (design 0x%08X)", design_version);
     else if (design_version == tdcctl::kDesignVersionR1) std::snprintf(buf, sizeof buf, "Release 1 (design 0x%08X)", design_version);
@@ -300,56 +301,38 @@ TdcBackend::TdcBackend(const TdcOptions& options)
         for (const auto& d : devices)
             if (d.serial == serial_ && (d.flags & kFtFlagsOpened) != 0)
                 throw DeviceError("the TDC board (FT601 " + serial_ + ") is busy: another program has it open" + busy_hint);
-        int urbs = options.usb_urb_count, queue = options.usb_queue_buffers;
+        usb_urbs_ = options.usb_urb_count;
+        usb_queue_ = options.usb_queue_buffers;
         if (const char* env = std::getenv("DANTAGGER_USB"); env && *env) {
-            if (std::sscanf(env, "%d,%d", &urbs, &queue) != 2)
+            if (std::sscanf(env, "%d,%d", &usb_urbs_, &usb_queue_) != 2)
                 throw DeviceError(std::string("DANTAGGER_USB must be URBS,QUEUE (e.g. 64,4096; 0,0 = the library defaults), not ") + env);
         }
-        auto open_with = [&](int u, int q) {
-            au2ft601::D3xxTransportOptions transport_options;
-            // Refuses an FT601 that is not in the recorded 245-mode, one-channel,
-            // 66.67 MHz configuration before any byte is sent (as tdcctl).
-            transport_options.expected_fifo_clock = au2ft601::FifoClock::mhz66;
-            transport_options.in_urb_buffer_size = static_cast<std::uint32_t>(au2ft601::kFrameSize);
-            transport_options.in_urb_count = static_cast<std::uint8_t>(std::clamp(u, 0, 255));
-            transport_options.in_urb_buffer_count = static_cast<std::uint16_t>(std::clamp(q, 0, 65535));
-            d3xx_ = std::make_unique<au2ft601::D3xxTransport>(transport_options);
-            d3xx_->open_by_serial(serial_);
-        };
-        try {
-            try {
-                open_with(urbs, queue);
-            } catch (const std::exception& e) {
-                const std::string why = e.what();
-                if ((urbs == 0 && queue == 0) || (why.find("URB") == std::string::npos && why.find("TransferParams") == std::string::npos))
-                    throw;
-                d3xx_.reset();
-                usb_note_ = "the driver refused " + std::to_string(urbs) + " URBs / " + std::to_string(queue) +
-                            " queue buffers (" + why + "); using the library defaults";
-                open_with(0, 0);
-            }
-        } catch (const std::exception& e) {
-            d3xx_.reset();
-            throw DeviceError(std::string("cannot open the TDC board (FT601 ") + serial_ + "): " + e.what() +
-                              ". If another program has it open, that is the reason" + busy_hint);
-        }
-        {   // what is in effect, from the transport's report
-            const std::string& info = d3xx_->session_info();
-            std::smatch m;
-            std::string effect = "USB buffering unknown";
-            if (std::regex_search(info, m, std::regex(R"(URB buffer (\d+) B, URB count (\d+), URB buffer count (\d+))")))
-                effect = m[2].str() + " x " + std::to_string(std::stoi(m[1].str()) / 1024) + " KiB in flight, " + m[3].str() +
-                         " x " + std::to_string(std::stoi(m[1].str()) / 1024) + " KiB library queue";
-            usb_note_ = usb_note_.empty() ? effect : effect + " (" + usb_note_ + ")";
-        }
-        const auto speed = au2ft601::d3xx::usb_speed_for_serial(serial_);
-        usb_speed_ = speed ? *speed + " Mb/s" : "unknown speed";
+        open_d3xx();
         session_ = std::make_unique<tdcctl::Session>(*d3xx_, tdcctl::SessionOptions{}, first_txn);
     }
     try {
-        const auto sync = session_->sync();   // ends a run an earlier process left behind
+        std::string reset_note;
+        tdcctl::SyncReport sync;
+        try {
+            sync = session_->sync();   // ends a run an earlier process left behind
+        } catch (const tdcctl::SessionError& e) {
+            if (!e.silent() || !options.reset_usb_if_silent) throw;
+            // Nothing at all came back: the USB link may be wedged (2026-12-10).
+            // Release 5 still reads commands then and resets the FT601.
+            const std::string first = e.what();
+            try {
+                reset_note = reset_and_reopen();
+                sync = session_->sync();
+            } catch (const std::exception& r) {
+                throw DeviceError(first + ". Dantagger then sent RESET_USB (TDC firmware release 5 resets the FT601), "
+                                  "but: " + r.what());
+            }
+            reset_note = "the board did not answer at first (its USB link may have been wedged): " + reset_note +
+                         ", and the board answered after it";
+        }
         note_response(sync.status);
         open_notes_.clear();
+        if (!reset_note.empty()) open_notes_.push_back(reset_note);
         if (sync.status.fault_bits != 0)
             open_notes_.push_back("the FPGA reports, since its last reset: " + tdcctl::describe_faults(sync.status.fault_bits));
         if (sync.stale_frames != 0)
@@ -361,6 +344,8 @@ TdcBackend::TdcBackend(const TdcOptions& options)
             open_notes_.push_back("the board answered STOP only at attempt " + std::to_string(sync.attempts));
         if (const auto stalls = tdcctl::describe_stalls(sync.status.stall); !stalls.empty())
             open_notes_.push_back(stalls);
+        if (const auto recovery = tdcctl::describe_stall_recovery(sync.status.stall); !recovery.empty())
+            open_notes_.push_back(recovery);
         lifecycle(options);
     } catch (...) {
         session_.reset();
@@ -368,6 +353,135 @@ TdcBackend::TdcBackend(const TdcOptions& options)
         throw;
     }
     open_ = true;
+}
+
+void TdcBackend::open_d3xx() {
+    const std::string busy_hint =
+        ". Only one program can use the TDC board at a time: close the other one (the Dantagger app, or a Python "
+        "script using Dantagger) and try again.";
+    const int urbs = usb_urbs_, queue = usb_queue_;
+    usb_note_.clear();
+    auto open_with = [&](int u, int q) {
+        au2ft601::D3xxTransportOptions transport_options;
+        // Refuses an FT601 that is not in the recorded 245-mode, one-channel,
+        // 66.67 MHz configuration before any byte is sent (as tdcctl).
+        transport_options.expected_fifo_clock = au2ft601::FifoClock::mhz66;
+        transport_options.in_urb_buffer_size = static_cast<std::uint32_t>(au2ft601::kFrameSize);
+        transport_options.in_urb_count = static_cast<std::uint8_t>(std::clamp(u, 0, 255));
+        transport_options.in_urb_buffer_count = static_cast<std::uint16_t>(std::clamp(q, 0, 65535));
+        d3xx_ = std::make_unique<au2ft601::D3xxTransport>(transport_options);
+        d3xx_->open_by_serial(serial_);
+    };
+    try {
+        try {
+            open_with(urbs, queue);
+        } catch (const std::exception& e) {
+            const std::string why = e.what();
+            if ((urbs == 0 && queue == 0) || (why.find("URB") == std::string::npos && why.find("TransferParams") == std::string::npos))
+                throw;
+            d3xx_.reset();
+            usb_note_ = "the driver refused " + std::to_string(urbs) + " URBs / " + std::to_string(queue) +
+                        " queue buffers (" + why + "); using the library defaults";
+            open_with(0, 0);
+        }
+    } catch (const std::exception& e) {
+        d3xx_.reset();
+        throw DeviceError(std::string("cannot open the TDC board (FT601 ") + serial_ + "): " + e.what() +
+                          ". If another program has it open, that is the reason" + busy_hint);
+    }
+    {   // what is in effect, from the transport's report
+        const std::string& info = d3xx_->session_info();
+        std::smatch m;
+        std::string effect = "USB buffering unknown";
+        if (std::regex_search(info, m, std::regex(R"(URB buffer (\d+) B, URB count (\d+), URB buffer count (\d+))")))
+            effect = m[2].str() + " x " + std::to_string(std::stoi(m[1].str()) / 1024) + " KiB in flight, " + m[3].str() +
+                     " x " + std::to_string(std::stoi(m[1].str()) / 1024) + " KiB library queue";
+        usb_note_ = usb_note_.empty() ? effect : effect + " (" + usb_note_ + ")";
+    }
+    const auto speed = au2ft601::d3xx::usb_speed_for_serial(serial_);
+    usb_speed_ = speed ? *speed + " Mb/s" : "unknown speed";
+}
+
+std::string TdcBackend::reset_and_reopen() {
+    using Clock = std::chrono::steady_clock;
+    if (fake_) {
+        session_->reset_usb();
+        const auto next = session_->next_transaction();
+        if (fake_->wedged) throw DeviceError("the simulated FT601 was not reset: the simulated image is older than release 5");
+        session_ = std::make_unique<tdcctl::Session>(*fake_, tdcctl::SessionOptions{}, next);
+        return "RESET_USB reset the (simulated) FT601";
+    }
+    // The FT601 leaves USB about 1 ms after the FPGA reads RESET_USB (10 ms
+    // reset pulse) and enumerates again as a new USB device: a new sysfs
+    // device number tells that it really happened.
+    const auto id_before = au2ft601::d3xx::usb_device_id_for_serial(serial_);
+    session_->reset_usb();
+    const auto next = session_->next_transaction();
+    session_.reset();
+    if (d3xx_) d3xx_->close();
+    d3xx_.reset();
+    const auto start = Clock::now();
+    const auto waited = [&] { return std::chrono::duration<double>(Clock::now() - start).count(); };
+    constexpr double kComeBackSeconds = 10.0;
+    bool back = false;
+    while (waited() < kComeBackSeconds) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const auto id = au2ft601::d3xx::usb_device_id_for_serial(serial_);
+        if (!id) continue;                                    // gone (or not yet back)
+        if (id_before && *id == *id_before) continue;         // still the old device: not reset (yet)
+        if (!id_before && waited() < 3.0) continue;           // no sysfs id before: give it time
+        back = true;
+        break;
+    }
+    if (!back) {
+        if (id_before && au2ft601::d3xx::usb_device_id_for_serial(serial_) == id_before)
+            throw DeviceError("the FT601 did not reset (it stayed on USB for " + std::to_string(int(kComeBackSeconds)) +
+                              " s after RESET_USB): the FPGA image is older than TDC firmware release 5, or the FPGA is "
+                              "not reading commands. Unplug and replug the Ft+ USB cable");
+        throw DeviceError("the FT601 did not come back on USB within " + std::to_string(int(kComeBackSeconds)) +
+                          " s of RESET_USB; unplug and replug the Ft+ USB cable");
+    }
+    // The D3XX driver may need a moment after enumeration.
+    std::string last_error;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(attempt == 0 ? 200 : 500));
+        try {
+            open_d3xx();
+            last_error.clear();
+            break;
+        } catch (const std::exception& e) {
+            last_error = e.what();
+        }
+    }
+    if (!last_error.empty()) throw DeviceError("after RESET_USB the FT601 came back on USB but " + last_error);
+    session_ = std::make_unique<tdcctl::Session>(*d3xx_, tdcctl::SessionOptions{}, next);
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "RESET_USB reset the FT601 (back on USB after %.1f s, %s)", waited(), usb_speed_.c_str());
+    return buf;
+}
+
+std::string TdcBackend::reset_usb() {
+    const auto design = last_status().design_version;
+    if (design != 0 && design != tdcctl::kDesignVersionR5)
+        throw DeviceError(release_name(design) + " has no RESET_USB (TDC firmware release 5 and later): unplug and replug "
+                          "the Ft+ USB cable to reset the FT601");
+    if (!open_) throw DeviceError("the TDC board is not open");
+    std::string text;
+    try {
+        text = reset_and_reopen();
+        const auto sync = session_->sync();
+        note_response(sync.status);
+    } catch (...) {
+        // Unusable now: close() must not talk to it.
+        open_ = false;
+        session_.reset();
+        if (d3xx_) d3xx_->close();
+        d3xx_.reset();
+        throw;
+    }
+    if (const auto recovery = tdcctl::describe_stall_recovery(last_status().stall); !recovery.empty())
+        text += "; " + recovery;
+    return text;
 }
 
 TdcBackend::~TdcBackend() { close(); }

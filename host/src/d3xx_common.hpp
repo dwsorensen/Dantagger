@@ -30,6 +30,9 @@ std::vector<ListedDevice> enumerate_devices();
 
 // Negotiated USB speed in Mb/s from sysfs ("480", "5000", ...), if found.
 std::optional<std::string> usb_speed_for_serial(const std::string& serial);
+// "BUS-DEVNUM" of the USB device with this serial (sysfs), if exactly one:
+// it changes when the device leaves USB and enumerates again.
+std::optional<std::string> usb_device_id_for_serial(const std::string& serial);
 
 // Throws DeviceError unless exactly one listed device carries `serial`.
 ListedDevice require_unique(const std::vector<ListedDevice>& devices, const std::string& serial);

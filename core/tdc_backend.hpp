@@ -116,6 +116,11 @@ struct TdcOptions {
     // allows them), 0 never, 1 required (a run fails otherwise).  Env
     // DANTAGGER_COMPACT=0/1 overrides.
     int compact{-1};
+    // When the board answers nothing at all on open (its USB link wedged,
+    // 2026-12-10), send RESET_USB once (TDC firmware release 5 resets the
+    // FT601; older images ignore it), wait for the FT601 to come back and try
+    // again.  open_notes() says so when it happened.
+    bool reset_usb_if_silent{true};
 };
 
 // The GPX2 configuration of the frame policy above, for an image with
@@ -128,7 +133,7 @@ tdcctl::GpxConfig policy_gpx_config(const tdcctl::LinkTiming& timing, double ref
 // Empty too when the STATUS is not in pulse-width mode.
 std::string pulse_width_problem(const tdcctl::Response& status, double refclk_hz, timestamp_t max_width_ps);
 
-// "Release 4 (design 0x54440004)", "Release 3 (...)", "Release 2 (...)", "Release 1 (...)" or "unknown design ...".
+// "Release 5 (design 0x54440005)", ... "Release 1 (...)" or "unknown design ...".
 std::string release_name(std::uint32_t design_version);
 // The records a run would use with this STATUS and TdcOptions::compact mode:
 // "compact 4-byte records" or "64-bit records (why)".
@@ -196,6 +201,15 @@ public:
     double refclk_hz() const { return refclk_hz_; }
     // The GPX2 configuration the automatic setup applies to this board.
     tdcctl::GpxConfig policy_config();
+    // Release 5 RESET_USB: the FPGA resets the FT601, which leaves USB and
+    // comes back; the backend reopens it and synchronises (STOP + STATUS).
+    // For a wedged USB link (frames no longer reach the PC) without
+    // replugging the Ft+ cable.  The FPGA's state (GPX2, calibration,
+    // comparator) is kept; a run in progress ends.  Returns a description;
+    // throws DeviceError (an image before release 5: replug the cable).
+    std::string reset_usb();
+    // False after a reset_usb() that failed part-way (the device is closed): only close() remains.
+    bool usable() const { return open_; }
 
     // Raw-record taps (any thread; a tap added during a run joins at once with
     // a synthetic START marker so its records stand alone).
@@ -211,6 +225,10 @@ public:
 
 private:
     void lifecycle(const TdcOptions& options);
+    void open_d3xx();
+    // Sends RESET_USB, closes the device, waits for it to re-enumerate and
+    // reopens it (session_ replaced).  Does not synchronise.
+    std::string reset_and_reopen();
     void configure_gpx(const tdcctl::GpxConfig& config);
     void lclkin_off();
     std::string state_path() const;
@@ -236,6 +254,7 @@ private:
     int channel_combine_{0};       // wanted CHANNEL_COMBINE code (0, or 2: pulse-width mode)
     timestamp_t max_pulse_width_ps_{kDefaultMaxPulseWidthPs};
     int compact_mode_{-1};         // TdcOptions::compact after the env override
+    int usb_urbs_{0}, usb_queue_{0};   // asked for (TdcOptions / DANTAGGER_USB)
     bool open_{false};
 
     mutable std::mutex state_mu_;

@@ -46,7 +46,7 @@ __all__ = [
     "setHighResolution", "setPulseWidthMode", "PulseWidth", "DeviceError", "SettingsBusyError", "setLogger", "getVersion",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 CHANNEL_UNUSED = -134217728
 CHANNEL_UNUSED_OLD = -1   # name exists in old Swabian releases; never treated as a channel here
 NUM_CHANNELS = 4

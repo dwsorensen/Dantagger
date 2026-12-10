@@ -203,6 +203,8 @@ std::string capture_problem(const Response& st, double refclk_hz) {
 // ---------------------------------------------------------------------------
 Frame encode_simple(Opcode opcode, std::uint64_t transaction) { return encode(opcode, 0, transaction, {}); }
 
+Frame encode_reset_usb(std::uint64_t transaction) { return encode(Opcode::reset_usb, 0, transaction, {kUsbResetMagic}); }
+
 Frame encode_start(std::uint64_t run_id, std::uint64_t transaction, std::uint32_t window_us, bool compact) {
     return encode(Opcode::start, run_id, transaction, {window_us, compact ? kStartFlagCompact : 0U});
 }
@@ -299,11 +301,12 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
         return std::nullopt;
     }
     const std::uint32_t length = header.valid_payload_length;
-    if (length != 4U * kResponseFields && length != 4U * kResponseFieldsR3 && length != 4U * kResponseFieldsR2 &&
-        length != 4U * kResponseFieldsR1) {
+    if (length != 4U * kResponseFields && length != 4U * kResponseFieldsR4 && length != 4U * kResponseFieldsR3 &&
+        length != 4U * kResponseFieldsR2 && length != 4U * kResponseFieldsR1) {
         error = "response payload length " + std::to_string(length) + " (expected " +
                 std::to_string(4 * kResponseFieldsR1) + ", " + std::to_string(4 * kResponseFieldsR2) + ", " +
-                std::to_string(4 * kResponseFieldsR3) + " or " + std::to_string(4 * kResponseFields) +
+                std::to_string(4 * kResponseFieldsR3) + ", " + std::to_string(4 * kResponseFieldsR4) + " or " +
+                std::to_string(4 * kResponseFields) +
                 "; is the TDC firmware image loaded?)";
         return std::nullopt;
     }
@@ -337,17 +340,19 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
         return std::nullopt;
     }
     r.design_version = f[1];
-    const bool r4 = r.design_version == kDesignVersionR4;
+    const bool r5 = r.design_version == kDesignVersionR5;
+    const bool r4 = r.design_version == kDesignVersionR4 || r5;   // link-stall record 113-118
     const bool r3 = r.design_version == kDesignVersionR3 || r4;   // compact-record fields 111-112
     const bool r2 = r.design_version == kDesignVersionR2 || r3;   // release 2 clocking fields
-    if (!(r4 && length == 4U * kResponseFields) &&
+    if (!(r5 && length == 4U * kResponseFields) &&
+        !(r.design_version == kDesignVersionR4 && length == 4U * kResponseFieldsR4) &&
         !(r.design_version == kDesignVersionR3 && length == 4U * kResponseFieldsR3) &&
         !(r.design_version == kDesignVersionR2 && length == 4U * kResponseFieldsR2) &&
         !(r.design_version == kDesignVersionR1 && length == 4U * kResponseFieldsR1)) {
         error = "unexpected FPGA design version " + hex(r.design_version, 8) + " with a " + std::to_string(length) +
                 "-byte response (expected " + hex(kDesignVersionR1, 8) + " / 436, " + hex(kDesignVersionR2, 8) +
-                " / 444, " + hex(kDesignVersionR3, 8) + " / 452 or " + hex(kDesignVersionR4, 8) +
-                " / 476, TDC firmware release 1, 2, 3 or 4)";
+                " / 444, " + hex(kDesignVersionR3, 8) + " / 452, " + hex(kDesignVersionR4, 8) + " / 476 or " +
+                hex(kDesignVersionR5, 8) + " / 500, TDC firmware release 1 to 5)";
         return std::nullopt;
     }
     r.fault_bits = f[2];
@@ -453,6 +458,16 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
         s.cycles = u64(115);
         s.frames = f[117];
         s.max_wait_cycles = f[118];
+    }
+    if (r5) {
+        auto& s = r.stall;
+        s.release5 = true;
+        s.pre_wait_cycles = f[119];
+        s.unanswered = f[120];
+        s.abort_records = f[121];
+        s.abort_frames = f[122];
+        s.usb_resets = f[123];
+        s.aborted = (f[124] & 1U) != 0;
     }
     error.clear();
     return r;
@@ -767,6 +782,7 @@ std::string opcode_name(std::uint32_t opcode) {
         case Opcode::lvds_set: return "LVDS_SET";
         case Opcode::lvds_phase: return "LVDS_PHASE";
         case Opcode::link_test: return "LINK_TEST";
+        case Opcode::reset_usb: return "RESET_USB";
         case Opcode::run_complete: return "RUN_COMPLETE";
     }
     return "opcode " + hex(opcode, 2);
@@ -803,7 +819,9 @@ std::string describe_stalls(const StallRecord& s) {
     std::snprintf(buf, sizeof buf, "lasted %.3g s and ", s.seconds());
     text += buf;
     text += s.ended() ? "then ended (data moved again)"
-                      : "never ended: it lasted until the USB link went down (cable unplugged) or the FPGA was reset";
+                      : s.release5 ? "never ended: it lasted until the USB link went down (cable unplugged, or a USB "
+                                     "reset by RESET_USB) or the FPGA was reset"
+                                   : "never ended: it lasted until the USB link went down (cable unplugged) or the FPGA was reset";
     text += s.response() ? "; a response was waiting" : "; a DATA frame was waiting";
     if (s.in_burst())
         text += ", " + std::to_string(s.words()) + " of its 1024 words already taken by the FT601";
@@ -816,8 +834,32 @@ std::string describe_stalls(const StallRecord& s) {
                                      : "; the PC sent data during it that the FPGA could not read";
     else
         text += "; nothing arrived from the PC during it";
-    std::snprintf(buf, sizeof buf, ". Longest wait for the FT601: %.3g s", s.max_wait_seconds());
+    if (s.release5) {
+        std::snprintf(buf, sizeof buf, ". Longest earlier wait for the FT601 that ended by itself: %.3g s before the "
+                      "last stall, %.3g s now", s.pre_wait_seconds(), s.max_wait_seconds());
+    } else {
+        std::snprintf(buf, sizeof buf, ". Longest wait for the FT601: %.3g s%s", s.max_wait_seconds(),
+                      s.max_wait_cycles == 0xFFFFFFFFU ? " or more (the field is full; it includes the stall)" : "");
+    }
     return text + buf;
+}
+
+std::string describe_stall_recovery(const StallRecord& s) {
+    if (!s.release5) return "";
+    std::vector<std::string> parts;
+    if (s.aborted)
+        parts.push_back("the last run was ended by a STOP during a link stall: " + std::to_string(s.abort_frames) +
+                        " DATA frames and " + std::to_string(s.abort_records) +
+                        " captured records were discarded instead of sent");
+    if (s.unanswered != 0)
+        parts.push_back(std::to_string(s.unanswered) + " command" + (s.unanswered == 1 ? " was" : "s were") +
+                        " dropped or answered by a later STOP during link stalls since the USB link came up");
+    if (s.usb_resets != 0)
+        parts.push_back("RESET_USB was requested " + std::to_string(s.usb_resets) + " time" +
+                        (s.usb_resets == 1 ? "" : "s") + " since the FPGA was configured");
+    std::string text;
+    for (const auto& p : parts) text += (text.empty() ? "" : "; ") + p;
+    return text;
 }
 
 std::string describe_gpx_error(std::uint16_t last_error) {

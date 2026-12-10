@@ -10,8 +10,10 @@
 // every normal GPX2 configuration the testbench writes is one the host
 // builds with GpxConfig (24 + 20 SDR, 6 + 18 DDR, 24 + 18 DDR, 24 + 20 DDR,
 // 12 + 18 DDR), so a GPX_CONFIGURE response must read back those bytes and
-// report the matching capture format; every response must carry release 4's
-// design version and the 250 MHz build's clocking fields.
+// report the matching capture format; every response must carry release 5's
+// design version and the 250 MHz build's clocking fields.  Runs ended by a
+// STOP during a link stall or by RESET_USB (release 5) have no END marker and
+// are not unwrapped; responses that report such an abort are counted.
 //
 // Release 3 compact runs (record format 2): the words of each run go through
 // CompactExpander, and every compact frame must equal, word for word, what
@@ -45,7 +47,7 @@ int main(int argc, char** argv) {
         ++failures;
         std::printf("FAIL: %s\n", what.c_str());
     };
-    std::size_t responses = 0, data_frames = 0, compact_frames = 0, gpx_config_checked = 0, records_total = 0;
+    std::size_t responses = 0, data_frames = 0, compact_frames = 0, gpx_config_checked = 0, records_total = 0, aborted_stops = 0;
     std::map<std::uint64_t, std::vector<std::uint64_t>> runs;
     std::map<std::uint64_t, int> run_ref_bits;
     std::map<std::uint64_t, std::uint64_t> run_words;      // compact runs: non-PAD words so far
@@ -96,7 +98,9 @@ int main(int argc, char** argv) {
             }
             ++responses;
             const auto& t = r->lvds.timing;
-            if (r->design_version != kDesignVersionR4 || !t.release2() || !t.compact_supported() || !r->stall.present ||
+            if (r->stall.aborted && r->opcode == static_cast<std::uint32_t>(Opcode::stop)) ++aborted_stops;
+            if (r->design_version != kDesignVersionR5 || !t.release2() || !t.compact_supported() || !r->stall.present ||
+                !r->stall.release5 || !t.usb_reset() ||
                 t.lclk_max_mhz != 250.0 || t.coarse_tick_ns != 8.0 || t.phase_steps != 224 || t.sample_ps != 2000.0)
                 fail("response " + std::to_string(n) + ": design version or clocking fields 108-110");
             if (r->opcode == static_cast<std::uint32_t>(Opcode::gpx_configure) && r->status == Status::ok &&
@@ -177,8 +181,8 @@ int main(int argc, char** argv) {
         fail("too few frames to be a meaningful check (" + std::to_string(responses) + " responses, " +
              std::to_string(data_frames) + " DATA, " + std::to_string(gpx_config_checked) + " configure checks, " +
              std::to_string(complete_runs) + " complete runs)");
-    std::printf("%zu frames: %zu responses, %zu DATA frames (%zu compact; %zu records, %zu complete runs), %zu GPX_CONFIGURE layout checks; %d failures\n",
-                n, responses, data_frames, compact_frames, records_total, complete_runs, gpx_config_checked, failures);
+    std::printf("%zu frames: %zu responses, %zu DATA frames (%zu compact; %zu records, %zu complete runs), %zu GPX_CONFIGURE layout checks, %zu STOP responses of runs ended in a stall; %d failures\n",
+                n, responses, data_frames, compact_frames, records_total, complete_runs, gpx_config_checked, aborted_stops, failures);
     std::printf("%s\n", failures == 0 ? "RTL FRAMES PASS" : "RTL FRAMES FAIL");
     return failures == 0 ? 0 : 1;
 }

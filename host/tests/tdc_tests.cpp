@@ -1174,11 +1174,13 @@ void test_error_reports() {
 void test_stall_record() {
     {
         FakeFpga fpga;
+        fpga.release4();
         Session s(fpga, SessionOptions{}, 0xA000);
         auto st = s.sync().status;
-        check(st.design_version == kDesignVersionR4 && st.stall.present && st.stall.count == 0 &&
-                  describe_stalls(st.stall).empty() && st.lvds.timing.compact_supported(),
-              "release 4: an empty stall record");
+        check(st.design_version == kDesignVersionR4 && st.stall.present && !st.stall.release5 && st.stall.count == 0 &&
+                  describe_stalls(st.stall).empty() && st.lvds.timing.compact_supported() &&
+                  !st.lvds.timing.usb_reset() && describe_stall_recovery(st.stall).empty(),
+              "release 4: an empty stall record (476 bytes still decode)");
         // A stall in a DATA burst (412 words taken), never ended, PC data waiting, 2 s long.
         fpga.stall_fields = {3, (412U << 16U) | 0x6AU, 133'333'333U, 0, 1234, 133'333'333U};
         st = s.status();
@@ -1194,6 +1196,13 @@ void test_stall_record() {
                   text.find("1234 DATA frames into it") != std::string::npos &&
                   text.find("the PC had sent data the FPGA could not read") != std::string::npos,
               "release 4: stall description");
+        fpga.stall_fields[5] = 0xFFFFFFFFU;
+        check(describe_stalls(s.status().stall).find("or more (the field is full") != std::string::npos,
+              "release 4: a saturated longest-wait field is called so");
+        // An image before release 5 answers RESET_USB with BAD_COMMAND.
+        const auto t = s.next_transaction();
+        check(s.transact(encode_reset_usb(t), t).status == Status::bad_command && fpga.usb_resets_done == 0,
+              "release 4: RESET_USB is an unknown command (BAD_COMMAND)");
         // A RESPONSE that waited, then went (ended), nothing from the PC.
         fpga.stall_fields = {1, 0x05U, 40'000'000U, 0, 0, 40'000'000U};
         const auto t2 = describe_stalls(s.status().stall);
@@ -1213,6 +1222,83 @@ void test_stall_record() {
     }
 }
 
+// Release 5 (PROTOCOL.md 2.4, 3.5): fields 119-124, RESET_USB, a run ended by
+// a STOP during a stall.
+void test_release5() {
+    const GpxConfig c;
+    {
+        FakeFpga fpga;
+        Session s(fpga, SessionOptions{}, 0xC000);
+        auto st = s.sync().status;
+        check(st.design_version == kDesignVersionR5 && st.stall.present && st.stall.release5 &&
+                  st.lvds.timing.usb_reset() && st.lvds.timing.compact_supported() && st.fields.size() == 125 &&
+                  describe_stall_recovery(st.stall).empty(),
+              "release 5: decoded (500 bytes), nothing to report");
+        fpga.stall_fields = {1, 0x18U, 66'666'667U, 0, 52, 3'000'000U};
+        fpga.recovery_fields = {2'000'000U, 3, 0, 0, 0, 0};
+        st = s.status();
+        check(std::abs(st.stall.pre_wait_seconds() - 0.03) < 1e-9 && st.stall.unanswered == 3 && !st.stall.aborted,
+              "release 5: fields 119-124");
+        const auto text = describe_stalls(st.stall);
+        const auto rec = describe_stall_recovery(st.stall);
+        std::printf("  stall note: %s\n  recovery note: %s\n", text.c_str(), rec.c_str());
+        check(text.find("0.03 s before the last stall, 0.045 s now") != std::string::npos &&
+                  rec.find("3 commands were dropped") != std::string::npos,
+              "release 5: descriptions");
+        // A bad RESET_USB argument is answered as usual.
+        auto t = s.next_transaction();
+        au2ft601::FrameHeader h;
+        h.type = au2ft601::FrameType::command;
+        h.sequence_or_transaction = t;
+        h.pattern_or_opcode = static_cast<std::uint32_t>(Opcode::reset_usb);
+        h.valid_payload_length = 4;
+        const std::uint8_t wrong[4] = {0x53, 0x42, 0x53, 0x55};   // 0x55534253: one bit off the magic
+        check(s.transact(au2ft601::encode_frame(h, wrong, 4), t).status == Status::bad_argument &&
+                  fpga.usb_resets_done == 0,
+              "release 5: RESET_USB with a bad argument is BAD_ARGUMENT, nothing done");
+        // A wedged link: RESET_USB still gets through and ends the wedge, without a response.
+        (void)s.gpx_configure(c.bytes());
+        (void)s.lvds_set(true, 0, 0);
+        t = s.next_transaction();
+        check(s.transact(encode_start(0x99, t, 0), t).status == Status::ok && fpga.streaming(), "release 5: a run");
+        fpga.wedged = true;
+        s.reset_usb();
+        check(!fpga.wedged && fpga.usb_resets_done == 1 && !fpga.streaming(), "release 5: RESET_USB ends the wedge and the run");
+        Session s2(fpga, SessionOptions{}, 0xC800);
+        st = s2.sync().status;
+        check(st.stall.usb_resets == 1 && st.stall.unanswered == 0 && !st.stream.streaming() &&
+                  describe_stall_recovery(st.stall).find("RESET_USB was requested 1 time") != std::string::npos,
+              "release 5: after RESET_USB the board answers; field 123 counts it");
+    }
+    {   // A run ended by a STOP during a stall: the run fails and says what was lost.
+        FakeFpga fpga;
+        Session s(fpga, SessionOptions{}, 0xD000);
+        (void)s.sync();
+        (void)s.gpx_configure(c.bytes());
+        (void)s.lvds_set(true, 0, 0);
+        fpga.stop_in_stall = true;
+        const auto res = s.stream_batches({0, 0.01}, {});
+        check(!res.pass && res.final_response && res.final_response->stall.aborted &&
+                  res.failure.find("the USB link stalled") != std::string::npos &&
+                  res.failure.find("discarded what it had not sent") != std::string::npos,
+              "release 5: a run ended by a STOP during a stall fails with its reason (" + res.failure + ")");
+        const auto res2 = s.stream_batches({0, 0.01}, {});
+        check(res2.pass && !res2.final_response->stall.aborted, "release 5: the next run is normal (" + res2.failure + ")");
+    }
+    {   // sync reads what is waiting before its STOP (a run left streaming).
+        FakeFpga fpga;
+        Session s(fpga, SessionOptions{}, 0xE000);
+        (void)s.sync();
+        (void)s.gpx_configure(c.bytes());
+        (void)s.lvds_set(true, 0, 0);
+        const auto t = s.next_transaction();
+        (void)s.transact(encode_start(0x55, t, 0), t);
+        Session fresh(fpga, SessionOptions{}, 0xE800);
+        const auto report = fresh.sync();
+        check(report.stale_frames != 0 && !report.status.stream.streaming(), "sync drains a run left streaming, then stops it");
+    }
+}
+
 int main() {
     test_gpx_config();
     test_encoding();
@@ -1220,6 +1306,7 @@ int main() {
     test_session();
     test_error_reports();
     test_stall_record();
+    test_release5();
     test_compact();
     test_run_files();
     test_accumulator();

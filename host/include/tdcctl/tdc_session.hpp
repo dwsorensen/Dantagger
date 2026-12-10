@@ -28,7 +28,13 @@ namespace tdcctl {
 
 class SessionError : public std::runtime_error {
 public:
-    using std::runtime_error::runtime_error;
+    explicit SessionError(const std::string& what, bool silent = false) : std::runtime_error(what), silent_(silent) {}
+    // The FT601 took the command but not one byte came back (the board's USB
+    // link wedged, or no TDC image): RESET_USB may help (release 5).
+    bool silent() const noexcept { return silent_; }
+
+private:
+    bool silent_{false};
 };
 
 struct SessionOptions {
@@ -153,6 +159,15 @@ public:
     // STOP (ends a run another host left behind), then STATUS; discards stale
     // frames.  Throws SessionError.
     SyncReport sync();
+    // Release 5 RESET_USB (PROTOCOL.md 2.4): the FPGA resets the FT601, which
+    // drops off USB and enumerates again; nothing is answered.  The caller
+    // closes the transport, waits for the device and opens it again
+    // (dt::TdcBackend::reset_usb does all of it).  Older images answer
+    // BAD_COMMAND (harmless).
+    void reset_usb();
+    // Reads and discards frames until nothing arrives for quiet_ms (at most
+    // limit_ms); returns how many.
+    std::size_t drain_pending(std::uint32_t quiet_ms, std::uint32_t limit_ms);
 
     Response status();
     Response set_leds(std::uint8_t mask);

@@ -66,6 +66,8 @@ const char* kUsage =
     "  count [SECONDS] [--compact]   count rate per channel: a run of SECONDS (default 1,\n"
     "                                timed by the FPGA window), no file written\n"
     "  stop                          end a run left running\n"
+    "  reset-usb                     release 5: the FPGA resets the FT601 (RESET_USB), for a USB\n"
+    "                                link that stopped passing data; then connects and shows status\n"
     "Offline:\n"
     "  decode FILE [--csv OUT] [--refclk-hz F] [--test-pattern]\n"
     "                                records -> CSV (channel, time_ps, ...); --test-pattern counts\n"
@@ -353,9 +355,75 @@ public:
     int run_one(const std::vector<std::string>& words) {
         if (words[0] == "list") return list();
         if (words[0] == "decode") return execute(words) ? 0 : 1;
+        if (words[0] == "reset-usb") return reset_usb() ? 0 : 1;
         if (!connect(false)) return 1;
         return execute(words) ? 0 : 1;
     }
+
+    // RESET_USB without the connect-time STOP/STATUS (a wedged board answers
+    // nothing): send it, wait for the FT601 to leave USB and come back as a
+    // new device, then connect.  An image before release 5 ignores it.
+    bool reset_usb() {
+        disconnect();
+        const auto first = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                          std::chrono::system_clock::now().time_since_epoch())
+                                                          .count())
+                           << 8U;
+        try {
+            if (options_.simulate) {
+                say("reset-usb: the simulated FPGA has no USB link to reset");
+                return connect(true);
+            }
+            std::string serial = options_.serial;
+            if (serial.empty()) {
+                const auto devices = au2ft601::d3xx::enumerate_devices();
+                if (devices.size() != 1)
+                    throw au2ft601::DeviceError(devices.empty() ? "no FT601 found; is the Ft+ USB cable connected?"
+                                                                : "more than one FT601 found; choose one with --serial");
+                serial = devices[0].serial;
+            }
+            const auto before = au2ft601::d3xx::usb_device_id_for_serial(serial);
+            {
+                au2ft601::D3xxTransportOptions transport_options;
+                transport_options.expected_fifo_clock = au2ft601::FifoClock::mhz66;
+                transport_options.in_urb_buffer_size = static_cast<std::uint32_t>(au2ft601::kFrameSize);
+                au2ft601::D3xxTransport transport(transport_options);
+                transport.open_by_serial(serial);
+                Session session(transport, SessionOptions{}, first);
+                session.reset_usb();
+                transport.close();
+            }
+            say("RESET_USB sent to FT601 " + serial + "; waiting for it to come back on USB");
+            const auto start = std::chrono::steady_clock::now();
+            auto waited = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+            bool back = false;
+            while (waited() < 10.0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                const auto id = au2ft601::d3xx::usb_device_id_for_serial(serial);
+                if (id && (before ? *id != *before : waited() >= 3.0)) { back = true; break; }
+            }
+            if (!back) {
+                error(before && au2ft601::d3xx::usb_device_id_for_serial(serial) == before
+                          ? "the FT601 did not reset (it stayed on USB for 10 s): the FPGA image is older than release 5, "
+                            "or the FPGA is not reading commands; unplug and replug the Ft+ USB cable"
+                          : "the FT601 did not come back on USB within 10 s; unplug and replug the Ft+ USB cable");
+                return false;
+            }
+            say("the FT601 is back on USB after " + fixed(waited(), 1) + " s");
+            emit(Json("usb_reset").add("serial", serial).add("seconds", waited()));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            for (int attempt = 0; attempt < 5; ++attempt) {
+                if (attempt != 0) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if (connect(true)) return true;
+            }
+            return false;
+        } catch (const std::exception& failure) {
+            error(std::string("reset-usb: ") + failure.what());
+            disconnect();
+            return false;
+        }
+    }
+
 
     int serve() {
         options_.json = true;
@@ -373,6 +441,10 @@ public:
             if (words[0] == "quit" || words[0] == "exit") break;
             if (words[0] == "connect") {
                 connect();
+                continue;
+            }
+            if (words[0] == "reset-usb") {
+                reset_usb();
                 continue;
             }
             if (words[0] != "decode" && !session_ && !connect()) continue;
@@ -474,7 +546,8 @@ private:
             const auto report = session_->sync();
             const auto& t = report.status.lvds.timing;
             say("Connected to FT601 " + serial + " (USB " + usb + "); TDC firmware " + hex(report.status.design_version, 8) +
-                (t.stall_record() ? " (release 4, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record)"
+                (t.usb_reset() ? " (release 5, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record, RESET_USB)"
+                 : t.stall_record() ? " (release 4, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record)"
                  : t.compact_supported() ? " (release 3, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records)"
                  : t.release2() ? " (release 2, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR)" : " (release 1)"));
             if (report.stale_frames != 0 || report.discarded_bytes != 0 || report.attempts > 1)
@@ -542,6 +615,12 @@ private:
                      .add("link_stalls", static_cast<std::uint64_t>(r.stall.count))
                      .add("link_stall_last", describe_stalls(r.stall))
                      .add("longest_txe_wait_s", r.stall.max_wait_seconds())
+                     .add("longest_txe_wait_before_stall_s", r.stall.pre_wait_seconds())
+                     .add("stall_unanswered", static_cast<std::uint64_t>(r.stall.unanswered))
+                     .add("stall_aborted_run", r.stall.aborted)
+                     .add("stall_abort_frames", static_cast<std::uint64_t>(r.stall.abort_frames))
+                     .add("stall_abort_records", static_cast<std::uint64_t>(r.stall.abort_records))
+                     .add("usb_resets", static_cast<std::uint64_t>(r.stall.usb_resets))
                      .add("temperature_c", r.tmp.celsius()).add("tmp_id_ok", r.tmp.id_ok())
                      .add("tmp_polls_ok", static_cast<int>(r.tmp.polls_ok)).add("tmp_polls_failed", static_cast<int>(r.tmp.polls_failed))
                      .add("gpx_configured", g.configured()).add("gpx_verified", g.verified()).add("gpx_measuring", g.measuring())
@@ -627,6 +706,7 @@ private:
                 say(r.stall.count == 0 ? "  link stalls: none since the FPGA was configured (longest TXE wait " +
                                              fixed(r.stall.max_wait_seconds() * 1e3, 3) + " ms)"
                                        : "  link stalls: " + describe_stalls(r.stall));
+            if (const auto recovery = describe_stall_recovery(r.stall); !recovery.empty()) say("  link recovery: " + recovery);
         }
         if (r.status != Status::ok) {
             std::string why;

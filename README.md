@@ -107,7 +107,7 @@ README; `docs/SWABIAN_API_USAGE.md`, `docs/GAMEPLAN.md`), with these changes
   powered board reports −0.1004 V, DAC code 0). `reset()` still applies the
   defaults (0.010 V, 1000 Ω). The first open after power-up still configures
   the GPX2 and calibrates.
-- **Both firmware releases**, with the frame policy above (release 1 now
+- **Every firmware release** (1 to 5), with the frame policy above (release 1 now
   24 + 20 bits, the format proven on the board; it was 16 + 18; release 2
   24 + 18).
 - `startFor(d)` now always covers exactly `d` of captured tag time: if the
@@ -191,6 +191,29 @@ point at *this* package. The SDE venv's switch pointed here from 2026-11-05
 (when `SDE/Dantagger` was removed) until it was uninstalled on 2026-11-06:
 `import TimeTagger` there is Swabian again. Toggle it with
 `tools/install_timetagger_hook.py [--uninstall]`.
+
+## A USB link that stops passing data
+
+TDC firmware release 4 records **link stalls** (the FT601 refusing data from
+the FPGA for 0.5 s or more); release 5 adds two ways out (TDC_Firmware
+`PROTOCOL.md` §2.4, §3.5): a STOP during a stall ends the run at once (the
+run fails with "the USB link stalled ... discarded", saying how much was
+lost), and **RESET_USB**, which makes the FPGA reset the FT601 (it leaves USB
+and enumerates again). Dantagger:
+
+- reports the stall record on open (`TdcBackend::open_notes()`, the app's
+  "on connect:" lines) and in `tdcctl status` (`link stalls:`, `link
+  recovery:`);
+- reads what is waiting before its connect-time STOP;
+- **resets the FT601 by itself when the board answers nothing at all on
+  open** (`TdcOptions::reset_usb_if_silent`, on by default): RESET_USB, wait
+  for the device to come back (a new USB device number; at most 10 s),
+  reopen, try again. With release 4 or older images RESET_USB does nothing
+  and the open fails with the reason (replug the Ft+ cable);
+- `TdcBackend::reset_usb()` on request (the app's "Reset USB link"), and
+  `tdcctl reset-usb` (works when the board answers nothing).
+
+All of it works at USB 2 (480 Mb/s) as at USB 3.
 
 ## USB buffering
 

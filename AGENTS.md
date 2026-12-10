@@ -1,6 +1,6 @@
 # Dantagger (library): agent instructions and project record
 
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
@@ -27,6 +27,23 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## User instructions
 
+- 2026-12-10 (TDC_Firmware): "get going on release 5 which implements those
+  changes [STOP through a stall, RESET_USB, a usable longest-wait field], and
+  update Dantagger to support release 5 ... backwards compatible with release
+  4 ... Make the necessary changes to ~/dws/Dantagger-App ... Commit and push
+  everything." Done here: design 0x54440005 (125 fields, 500 bytes; releases
+  1-4 still decode), `StallRecord` fields 119-124, `describe_stall_recovery`,
+  `encode_reset_usb`, `Session::reset_usb` / `drain_pending` (sync reads what
+  is waiting before its STOP), `SessionError::silent()`, `TdcBackend::reset_usb`
+  and the automatic RESET_USB on a silent open (`reset_usb_if_silent`),
+  `tdcctl reset-usb`, a run ended by a STOP in a stall reported as a failure
+  with what was discarded, FakeFpga release 5 (default; `release4()`,
+  `recovery_fields`, `stop_in_stall`, RESET_USB ends `wedged`). Library 0.2.0
+  (struct layouts changed: new soname).
+- 2026-12-10 (TDC_Firmware): **USB 2.0 must be supported.** USB 3 does not
+  work on the lab PC; the FT601 runs at 480 Mb/s there. Host code, tests and
+  advice must work at USB 2 as well as USB 3 (D3XX URB size 512 at 480 Mb/s
+  already), and USB 2 is not to be reported as a fault.
 - 2026-12-09: **Library split.** "turn Dantagger into just a library for
   talking to the board and doing measurements ... a C++ library ... a python
   library, which will be a thin-as-possible wrapper around the C++ library
@@ -419,7 +436,8 @@ record; for app work read Dantagger-App's AGENTS.md.
 | Part | State |
 |---|---|
 | Copy, provenance, build (`build.py`) | Done; `docs/PROVENANCE.md`, `docs/copied_sha256.txt` |
-| Host library tests (TDC_Firmware) | 182 checks PASS 2026-12-08 (11 new for the error reports, 5 for release 4's stall record; ASan/UBSan last run before them), with compact records (packer/expander round trip, bad streams, frames, FakeFpga runs, refusals) |
+| Host library tests (TDC_Firmware) | 194 checks PASS 2026-12-10 (release 5: fields 119-124, RESET_USB incl. a bad argument and a wedged link, a run ended by a STOP in a stall, sync draining a run left streaming; release 4 pinned with `release4()`, its RESET_USB = BAD_COMMAND), with compact records (packer/expander round trip, bad streams, frames, FakeFpga runs, refusals); ASan/UBSan last run 2026-12-03 |
+| Release 5 host support | 2026-12-10: core 4,494,033 checks PASS (new: USB reset on open and on request, release 4 wedged: the open fails with the reason; an R4 image case); Python `test_fpga_sim.py` + `test_script_flows.py` 10 PASS; Dantagger-App self-test 36 steps PASS against `build/`. Not on the board |
 | Pulse-width mode | Implemented 2026-12-03 (core, Python, app; branch `pulse-width-mode`, merged into `main` 2026-12-07). C++: PulseWidth pairing/statistics/gaps; simulated FPGA in the mode with exact widths (37.777 ns, 1.234 us, 25.001 ns with +80 ppm and 1 us latency jitter, 400 us held), late detection (400 us pulses, 10 us max), refusal with a 6-bit index, lifecycle; signal simulator (20 ns +- 30 ps); recording -> replay keeps the mode. Python `tests/test_pulse_width.py` 6 PASS. App self-test steps 26-27 (12.5 ns pulses: mean 12 499.47 ps, fit sigma 15.0 ps). **Not on the board yet** (open item 9) |
 | Core C++ tests | 4,493,997 checks PASS 2026-12-03 (also ASan/UBSan; every normal-mode hardware case also checks that no tag arrives late): pulse-width mode (above), coincidence virtual channels (chunking invariance, run gap and overflow resets, numbering), release-3 (compact and 64-bit), release-2 and release-1 policy frames on the simulated FPGA, windows across run gaps, recorder -> file backend round trip (from run start, joined mid-run, time limit) |
 | Python tests | 44 of 45 PASS 2026-12-03, bit-exact against Swabian (oracle), coincidences and pulse width included. `test_api_coverage` FAILS since SDE added `tomography_hist_autotune_new.py` (2026-11-23), which calls `tagger.sync()`: Dantagger has no `sync` (unrelated to pulse width; not addressed) |
@@ -602,3 +620,7 @@ record; for app work read Dantagger-App's AGENTS.md.
   app, `icon.png` and the GUI third-party code moved to Dantagger-App with
   their history (pushed). README, provenance, the release-2 procedure note.
 - 2026-12-09: `library-split` merged into `main` and pushed (user request).
+- 2026-12-10: TDC firmware release 5 support (STOP through a stall,
+  RESET_USB, fields 118-124), backwards compatible with releases 1-4;
+  automatic RESET_USB when the board is silent on open; `tdcctl reset-usb`;
+  library 0.2.0. Tests above. `rtl_frames` expects release 5 frames.

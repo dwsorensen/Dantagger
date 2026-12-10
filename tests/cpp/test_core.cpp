@@ -178,7 +178,7 @@ static std::vector<timestamp_t> run_stream(Tagger& tagger, timestamp_t duration,
 // the frame allows them (12-24 index bits, <= 18 stop bits) unless `compact`
 // is 0.
 static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t jitter_ps, double rate_hz,
-                    timestamp_t silence_ps, std::uint64_t drop_every, int release = 4, int compact = -1) {
+                    timestamp_t silence_ps, std::uint64_t drop_every, int release = 5, int compact = -1) {
     const bool release1 = release == 1;
     const auto dir = std::filesystem::temp_directory_path() / ("dantagger_test_state_" + std::to_string(getpid()));
     TdcBackend::simulate_unplug();
@@ -186,6 +186,7 @@ static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t ji
     if (release == 1) fake.release1();
     if (release == 2) fake.release2();
     if (release == 3) fake.release3();
+    if (release == 4) fake.release4();
     fake.gpx_ppm = ppm;
     fake.latency_ps = 600000;
     fake.latency_jitter_ps = jitter_ps;
@@ -232,7 +233,8 @@ static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t ji
         CHECK(st.design_version == (release == 1   ? tdcctl::kDesignVersionR1
                                     : release == 2 ? tdcctl::kDesignVersionR2
                                     : release == 3 ? tdcctl::kDesignVersionR3
-                                                   : tdcctl::kDesignVersionR4));
+                                    : release == 4 ? tdcctl::kDesignVersionR4
+                                                   : tdcctl::kDesignVersionR5));
     }
     const timestamp_t duration = 6'000'000'000 + silence_ps;
     std::vector<std::int32_t> chans;
@@ -300,7 +302,7 @@ static void test_hardware_path() {
     hw_case("16-bit index, 2 s silence, -60 ppm", 16, -60.0, 1'000'000, 20000, 2'000'000'000'000, 0);
     hw_case("16-bit index, 30 s silence, +100 ppm", 16, 100.0, 1'000'000, 20000, 30'000'000'000'000, 0);
     hw_case("FPGA drops every 9th event", 16, 0.0, 0, 200000, 0, 9);
-    // Release 3 frame policy (releases 3 and 4; the simulated FPGA is release 4): 24 + 18 bits,
+    // Release 3 frame policy (releases 3 to 5; the simulated FPGA is release 5): 24 + 18 bits,
     // 250 MHz DDR, 8 ns coarse ticks, compact records.
     hw_case("R3 policy (24+18), no drift", 0, 0.0, 0, 50000, 0, 0);
     hw_case("R3 policy, -95 ppm, 1 MHz/ch, 1 us jitter", 0, -95.0, 1'000'000, 1e6, 0, 0);
@@ -309,6 +311,7 @@ static void test_hardware_path() {
     hw_case("R3 policy, 4 MHz/ch, +50 ppm, 1 us jitter", 0, 50.0, 1'000'000, 4e6, 0, 0);
     hw_case("R3 policy, compact off, -95 ppm, 1 MHz/ch", 0, -95.0, 1'000'000, 1e6, 0, 0, 3, 0);
     hw_case("R3 image (0x54440003), compact, no drift", 0, 0.0, 0, 50000, 0, 0, 3);
+    hw_case("R4 image (0x54440004), compact, no drift", 0, 0.0, 0, 50000, 0, 0, 4);
     // Release 2 (64-bit records only), same policy.
     hw_case("R2 policy (24+18), no drift", 0, 0.0, 0, 50000, 0, 0, 2);
     hw_case("R2 policy, 30 s silence, +100 ppm", 0, 100.0, 1'000'000, 20000, 30'000'000'000'000, 0, 2);
@@ -403,6 +406,60 @@ static void test_lifecycle() {
         const auto st = b.last_status();
         CHECK(st.design_version == tdcctl::kDesignVersion && !st.lvds.ddr && st.lvds.divider_code() == 1);
     }
+    std::filesystem::remove_all(dir);
+}
+
+// Release 5 RESET_USB (TDC_Firmware PROTOCOL.md 2.4): a board whose USB link
+// is wedged is reset on open and answers; reset_usb() on request; an older
+// image cannot be reset and the open says so.
+static void test_usb_reset() {
+    const auto dir = std::filesystem::temp_directory_path() / ("dantagger_test_usb_" + std::to_string(getpid()));
+    TdcBackend::simulate_unplug();
+    auto& fake = TdcBackend::simulated_fpga();
+    fake.event_source = nullptr;
+    TdcOptions o;
+    o.simulate_fpga = true;
+    o.state_dir = dir.string();
+    o.setup = SetupMode::none;
+    { TdcBackend b(o); }
+    fake.wedged = true;
+    {
+        TdcBackend b(o);   // silent at first: RESET_USB, then it answers
+        CHECK(!fake.wedged && fake.usb_resets_done == 1);
+        bool noted = false;
+        for (const auto& n : b.open_notes()) noted |= n.find("RESET_USB reset the") != std::string::npos;
+        CHECK(noted);
+        CHECK(b.last_status().stall.usb_resets == 1);
+        fake.wedged = true;
+        const auto text = b.reset_usb();
+        CHECK(!fake.wedged && fake.usb_resets_done == 2 && text.find("RESET_USB reset the") != std::string::npos);
+        CHECK(b.last_status().stall.usb_resets == 2 && b.last_status().stall.unanswered == 0);
+        std::printf("  %s\n", text.c_str());
+    }
+    TdcBackend::simulate_unplug();
+    TdcBackend::simulated_fpga().release4();
+    {
+        TdcBackend b(o);
+        bool refused = false;
+        try {
+            (void)b.reset_usb();
+        } catch (const DeviceError& e) {
+            refused = std::string(e.what()).find("has no RESET_USB") != std::string::npos;
+        }
+        CHECK(refused);
+    }
+    TdcBackend::simulated_fpga().wedged = true;
+    std::string message;
+    try {
+        TdcBackend b(o);
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    std::printf("  release 4, wedged: %s\n", message.c_str());
+    CHECK(message.find("did not answer STOP") != std::string::npos &&
+          message.find("Dantagger then sent RESET_USB") != std::string::npos &&
+          message.find("older than release 5") != std::string::npos);
+    TdcBackend::simulate_unplug();
     std::filesystem::remove_all(dir);
 }
 
@@ -1112,6 +1169,8 @@ int main() {
     test_merger();
     std::printf("lifecycle\n");
     test_lifecycle();
+    std::printf("USB reset (simulated FPGA, ~30 s)\n");
+    test_usb_reset();
     std::printf("failure report (simulated FPGA, ~10 s)\n");
     test_failure_report();
     std::printf("pulse width (measurement)\n");
