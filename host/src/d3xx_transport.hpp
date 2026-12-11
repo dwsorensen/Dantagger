@@ -7,12 +7,16 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace au2ft601 {
 
 struct D3xxTransportOptions {
     // open_by_serial refuses a device whose FIFOClock differs from this.
     std::optional<FifoClock> expected_fifo_clock;
+    // Or, when not empty, any of these (TDC firmware: 66.67 MHz for releases
+    // 1-5, 50 MHz for release 6; the image itself refuses the wrong one).
+    std::vector<FifoClock> allowed_fifo_clocks;
     // Channel-1 IN URB buffer size set before FT_Create. 0 selects the
     // bring-up profile from the negotiated USB speed: 512 at 480 Mb/s,
     // 1024 at SuperSpeed; an unknown speed is refused.
@@ -56,6 +60,8 @@ public:
     // Multi-line description of the opened session for evidence logs.
     const std::string& session_info() const { return session_info_; }
     const ConfigImage& opened_config() const { return config_; }
+    // The opened device's FIFOClock (raw: 0 100 MHz, 1 66.67, 2 50, 3 40).
+    std::uint8_t fifo_clock() const { return fifo_clock_; }
     // The FT_HANDLE, for measurement tools that call D3XX directly.
     void* native_handle() const { return handle_; }
 
@@ -70,6 +76,7 @@ private:
     void* handle_{nullptr};
     std::string session_info_;
     ConfigImage config_{};
+    std::uint8_t fifo_clock_{0xFF};
 };
 
 }  // namespace au2ft601

@@ -1,6 +1,6 @@
 # Dantagger (library): agent instructions and project record
 
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
@@ -27,6 +27,19 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## User instructions
 
+- 2026-12-11 (TDC_Firmware): **release 6 = release 5 with the FT601 bus at
+  50 MHz** (timing experiment on the link stall); only the clock changes;
+  the FT601's FIFO clock is set with FTDI's tool (no Dantagger command
+  writes it); "two-step switch is OK. Make sure you note this so it doesn't
+  confuse me going forward" (releases 1-5 need 66.67 MHz, release 6 50 MHz);
+  commit and push, releases 1-5 kept working. Done here: design 0x54440006
+  (same 125 fields; FT-cycle fields in 20 ns, `LinkTiming::ft_50mhz()` /
+  `ft_cycle_seconds()`, `StallRecord::cycle_seconds`), the transport accepts
+  66.67 or 50 MHz (`allowed_fifo_clocks`, `fifo_clock()`), the connect line /
+  app link text show the FT601's FIFO clock, `ft601_clock_note` in every
+  "board answers nothing" error, FakeFpga release 6 by default
+  (`release5()`), release-5/6 stall text no longer says the FPGA "could not
+  read" the PC's data. Library 0.3.0.
 - 2026-12-10: "change the library to include a usb reset function, rebuild
   commit and push". Done: Python `tagger.resetUsb()` (binding `reset_usb`:
   `Tagger::exclusive`, refused while a measurement runs, then
@@ -450,6 +463,7 @@ record; for app work read Dantagger-App's AGENTS.md.
 |---|---|
 | Copy, provenance, build (`build.py`) | Done; `docs/PROVENANCE.md`, `docs/copied_sha256.txt` |
 | Host library tests (TDC_Firmware) | 194 checks PASS 2026-12-10 (release 5: fields 119-124, RESET_USB incl. a bad argument and a wedged link, a run ended by a STOP in a stall, sync draining a run left streaming; release 4 pinned with `release4()`, its RESET_USB = BAD_COMMAND), with compact records (packer/expander round trip, bad streams, frames, FakeFpga runs, refusals); ASan/UBSan last run 2026-12-03 |
+| Release 6 host support | 2026-12-11: host 199 checks PASS (new: release 6 decode, 20 ns stall times, clock notes, release 5 still 15 ns); core 4,494,044 checks PASS (release 6 by default; new R5 image case); Python `test_fpga_sim.py` + `test_script_flows.py` 10 PASS; RTL → host cross-check of release 6's bench frames PASS (293 frames); Dantagger-App self-test 36 steps PASS (Release 6 shown with "50 MHz"). Not on the board |
 | Python USB reset | 2026-12-10: `resetUsb()` / `isUsable()`; `test_fpga_sim.py` 8 PASS (on request with settings kept, refused while measuring, a run lost to a wedged link recovered, refused by a release 4 image); core 4,494,033 checks PASS; Python suite 36 PASS + 6 skipped, the 6 SDE-dependent tests fail on the lab PC (no `~/dws/SDE`, same before the change). Not on the board |
 | Release 5 host support | 2026-12-10: core 4,494,033 checks PASS (new: USB reset on open and on request, release 4 wedged: the open fails with the reason; an R4 image case); Python `test_fpga_sim.py` + `test_script_flows.py` 10 PASS; Dantagger-App self-test 36 steps PASS against `build/`. Not on the board |
 | Pulse-width mode | Implemented 2026-12-03 (core, Python, app; branch `pulse-width-mode`, merged into `main` 2026-12-07). C++: PulseWidth pairing/statistics/gaps; simulated FPGA in the mode with exact widths (37.777 ns, 1.234 us, 25.001 ns with +80 ppm and 1 us latency jitter, 400 us held), late detection (400 us pulses, 10 us max), refusal with a 6-bit index, lifecycle; signal simulator (20 ns +- 30 ps); recording -> replay keeps the mode. Python `tests/test_pulse_width.py` 6 PASS. App self-test steps 26-27 (12.5 ns pulses: mean 12 499.47 ps, fit sigma 15.0 ps). **Not on the board yet** (open item 9) |
@@ -638,3 +652,7 @@ record; for app work read Dantagger-App's AGENTS.md.
   RESET_USB, fields 118-124), backwards compatible with releases 1-4;
   automatic RESET_USB when the board is silent on open; `tdcctl reset-usb`;
   library 0.2.0. Tests above. `rtl_frames` expects release 5 frames.
+- 2026-12-11: TDC firmware release 6 support (FT601 bus at 50 MHz): design
+  0x54440006, 20 ns FT cycles, FT601 at 66.67 or 50 MHz accepted and shown,
+  clock pairing named in silent-board errors; release-5/6 stall wording
+  fixed; library 0.3.0. `rtl_frames` expects release 6 frames.

@@ -7,8 +7,8 @@
 // does not load it (rebuild the program).  build.py reads these three lines.
 
 #define DANTAGGER_VERSION_MAJOR 0
-#define DANTAGGER_VERSION_MINOR 2
-#define DANTAGGER_VERSION_PATCH 1
+#define DANTAGGER_VERSION_MINOR 3
+#define DANTAGGER_VERSION_PATCH 0
 
 #define DANTAGGER_VERSION_STR_(x) #x
 #define DANTAGGER_VERSION_STR(x) DANTAGGER_VERSION_STR_(x)

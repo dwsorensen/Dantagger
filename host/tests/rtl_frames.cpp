@@ -10,7 +10,7 @@
 // every normal GPX2 configuration the testbench writes is one the host
 // builds with GpxConfig (24 + 20 SDR, 6 + 18 DDR, 24 + 18 DDR, 24 + 20 DDR,
 // 12 + 18 DDR), so a GPX_CONFIGURE response must read back those bytes and
-// report the matching capture format; every response must carry release 5's
+// report the matching capture format; every response must carry release 6's (the newest)
 // design version and the 250 MHz build's clocking fields.  Runs ended by a
 // STOP during a link stall or by RESET_USB (release 5) have no END marker and
 // are not unwrapped; responses that report such an abort are counted.
@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
             ++responses;
             const auto& t = r->lvds.timing;
             if (r->stall.aborted && r->opcode == static_cast<std::uint32_t>(Opcode::stop)) ++aborted_stops;
-            if (r->design_version != kDesignVersionR5 || !t.release2() || !t.compact_supported() || !r->stall.present ||
+            if (r->design_version != kDesignVersionR6 || !t.ft_50mhz() || !t.release2() || !t.compact_supported() || !r->stall.present ||
                 !r->stall.release5 || !t.usb_reset() ||
                 t.lclk_max_mhz != 250.0 || t.coarse_tick_ns != 8.0 || t.phase_steps != 224 || t.sample_ps != 2000.0)
                 fail("response " + std::to_string(n) + ": design version or clocking fields 108-110");

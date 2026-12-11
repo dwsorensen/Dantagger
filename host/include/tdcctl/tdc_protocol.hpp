@@ -60,14 +60,19 @@ constexpr std::uint32_t kDesignVersionR2 = 0x54440002;
 constexpr std::uint32_t kDesignVersionR3 = 0x54440003;
 constexpr std::uint32_t kDesignVersionR4 = 0x54440004;
 constexpr std::uint32_t kDesignVersionR5 = 0x54440005;
-constexpr std::uint32_t kDesignVersion = kDesignVersionR5;   // newest (the simulated FPGA's default)
-constexpr int kResponseFields = 125;              // release 5; release 4 sends 119, release 3 113, release 2 111, release 1 109 (the rest read 0)
+// Release 6: release 5 with the FT601 bus at 50 MHz (the FT601's FIFO clock
+// must be configured to 50 MHz; releases 1-5 need 66.67 MHz).  Same 125-field
+// response; its FT-cycle fields count 20 ns cycles.
+constexpr std::uint32_t kDesignVersionR6 = 0x54440006;
+constexpr std::uint32_t kDesignVersion = kDesignVersionR6;   // newest (the simulated FPGA's default)
+constexpr int kResponseFields = 125;              // releases 5 and 6; release 4 sends 119, release 3 113, release 2 111, release 1 109 (the rest read 0)
 constexpr int kResponseFieldsR4 = 119;
 constexpr int kResponseFieldsR3 = 113;
 // RESET_USB (release 5, PROTOCOL.md 2.4): argument 0 must be this ("USBR").
 constexpr std::uint32_t kUsbResetMagic = 0x55534252;
 constexpr int kResponseFieldsR2 = 111;
-constexpr double kFtCycleSeconds = 15e-9;         // the FT601 bus clock, 66.67 MHz (stall record units)
+constexpr double kFtCycleSeconds = 15e-9;         // the FT601 bus clock of releases 1-5, 66.67 MHz (stall record units)
+constexpr double kFtCycleSecondsR6 = 20e-9;       // release 6: 50 MHz
 constexpr int kResponseFieldsR1 = 109;
 constexpr int kChannels = 4;
 constexpr int kGpxRegisters = 17;
@@ -89,7 +94,7 @@ constexpr double kCoarseTickNsR1 = 10.0;          // release 1 coarse time: 100 
 // fields 108-110).  Times in the FPGA: coarse ticks = LINK_TEST cycles =
 // lclk_rx periods; a lane is sampled every sample_ps.
 struct LinkTiming {
-    std::uint32_t design{kDesignVersionR5};
+    std::uint32_t design{kDesignVersion};
     double lclk_max_mhz{250.0};        // LCLKIN at divider code 0
     double coarse_tick_ns{8.0};
     int phase_steps{224};              // LVDS_PHASE positions (0 .. phase_steps - 1)
@@ -98,13 +103,19 @@ struct LinkTiming {
     static LinkTiming release1() { return {kDesignVersionR1, 100.0, 10.0, 560, 10000.0}; }
     // Release 2's clocking (fields 108-110, DDR): releases 2 and 3.
     bool release2() const {
-        return design == kDesignVersionR2 || design == kDesignVersionR3 || design == kDesignVersionR4 || design == kDesignVersionR5;
+        return design == kDesignVersionR2 || design == kDesignVersionR3 || design == kDesignVersionR4 ||
+               design == kDesignVersionR5 || design == kDesignVersionR6;
     }
     bool ddr_supported() const { return release2(); }
-    bool compact_supported() const { return design == kDesignVersionR3 || design == kDesignVersionR4 || design == kDesignVersionR5; }
-    bool stall_record() const { return design == kDesignVersionR4 || design == kDesignVersionR5; }
-    // Release 5: STOP gets through a stall, RESET_USB, fields 118-124.
-    bool usb_reset() const { return design == kDesignVersionR5; }
+    bool compact_supported() const {
+        return design == kDesignVersionR3 || design == kDesignVersionR4 || design == kDesignVersionR5 || design == kDesignVersionR6;
+    }
+    bool stall_record() const { return design == kDesignVersionR4 || usb_reset(); }
+    // Release 5 (and 6): STOP gets through a stall, RESET_USB, fields 118-124.
+    bool usb_reset() const { return design == kDesignVersionR5 || design == kDesignVersionR6; }
+    // Release 6: the FT601 bus at 50 MHz (FT601 FIFO clock 50 MHz).
+    bool ft_50mhz() const { return design == kDesignVersionR6; }
+    double ft_cycle_seconds() const { return ft_50mhz() ? kFtCycleSecondsR6 : kFtCycleSeconds; }
     int max_bit_phase(int divider_code, bool ddr) const { return samples_per_bit(divider_code, ddr) - 1; }
     double lclkin_mhz(int divider_code) const { return lclk_max_mhz / (1 << divider_code); }
     // Samples the FPGA takes per GPX2 bit: release 1 one per 10 ns (SDR
@@ -272,8 +283,9 @@ struct StreamState {
 // button; only reconfiguring the FPGA clears it.  Release 5 adds fields
 // 119-124 (PROTOCOL.md 3.5) and changes field 118's meaning.
 struct StallRecord {
-    bool present{false};               // the image keeps the record (releases 4 and 5)
-    bool release5{false};              // fields 119-124 present, field 118 with release 5's meaning
+    bool present{false};               // the image keeps the record (releases 4 to 6)
+    bool release5{false};              // fields 119-124 present, field 118 with release 5's meaning (releases 5 and 6)
+    double cycle_seconds{kFtCycleSeconds};   // one FT cycle (release 6: 20 ns)
     std::uint32_t count{0};            // stalls since the FPGA was configured
     std::uint32_t flags{0};            // field 114 (the last stall)
     std::uint64_t cycles{0};           // the last stall's length, FT cycles
@@ -296,11 +308,11 @@ struct StallRecord {
     bool run() const { return (flags & 8U) != 0; }
     bool stop_pending() const { return (flags & 16U) != 0; }
     bool rxf_at_detection() const { return (flags & 32U) != 0; }
-    bool rxf_during() const { return (flags & 64U) != 0; }    // the PC had sent data the FPGA could not read
+    bool rxf_during() const { return (flags & 64U) != 0; }    // RXF_N low during it: the PC had sent data (release 4 could not read it; release 5 reads commands)
     int words() const { return static_cast<int>((flags >> 16U) & 0x3FFU); }
-    double seconds() const { return static_cast<double>(cycles) * kFtCycleSeconds; }
-    double max_wait_seconds() const { return static_cast<double>(max_wait_cycles) * kFtCycleSeconds; }
-    double pre_wait_seconds() const { return static_cast<double>(pre_wait_cycles) * kFtCycleSeconds; }
+    double seconds() const { return static_cast<double>(cycles) * cycle_seconds; }
+    double max_wait_seconds() const { return static_cast<double>(max_wait_cycles) * cycle_seconds; }
+    double pre_wait_seconds() const { return static_cast<double>(pre_wait_cycles) * cycle_seconds; }
 };
 
 struct Response {
@@ -512,5 +524,10 @@ std::string describe_stalls(const StallRecord& stall);
 // by a STOP during a stall, RESET_USB requests); empty when nothing.
 std::string describe_stall_recovery(const StallRecord& stall);
 std::string describe_gpx_error(std::uint16_t last_error);
+// Which TDC firmware releases can talk through an FT601 with this FIFO clock
+// (the raw chip-configuration value: 0 100 MHz, 1 66.67 MHz, 2 50 MHz,
+// 3 40 MHz): releases 1-5 need 66.67 MHz, release 6 needs 50 MHz.  For
+// "the board does not answer" errors.
+std::string ft601_clock_note(std::uint8_t fifo_clock_raw);
 
 }  // namespace tdcctl

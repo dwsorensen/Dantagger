@@ -340,7 +340,7 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
         return std::nullopt;
     }
     r.design_version = f[1];
-    const bool r5 = r.design_version == kDesignVersionR5;
+    const bool r5 = r.design_version == kDesignVersionR5 || r.design_version == kDesignVersionR6;   // fields 119-124
     const bool r4 = r.design_version == kDesignVersionR4 || r5;   // link-stall record 113-118
     const bool r3 = r.design_version == kDesignVersionR3 || r4;   // compact-record fields 111-112
     const bool r2 = r.design_version == kDesignVersionR2 || r3;   // release 2 clocking fields
@@ -351,8 +351,8 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
         !(r.design_version == kDesignVersionR1 && length == 4U * kResponseFieldsR1)) {
         error = "unexpected FPGA design version " + hex(r.design_version, 8) + " with a " + std::to_string(length) +
                 "-byte response (expected " + hex(kDesignVersionR1, 8) + " / 436, " + hex(kDesignVersionR2, 8) +
-                " / 444, " + hex(kDesignVersionR3, 8) + " / 452, " + hex(kDesignVersionR4, 8) + " / 476 or " +
-                hex(kDesignVersionR5, 8) + " / 500, TDC firmware release 1 to 5)";
+                " / 444, " + hex(kDesignVersionR3, 8) + " / 452, " + hex(kDesignVersionR4, 8) + " / 476, " +
+                hex(kDesignVersionR5, 8) + " / 500 or " + hex(kDesignVersionR6, 8) + " / 500, TDC firmware release 1 to 6)";
         return std::nullopt;
     }
     r.fault_bits = f[2];
@@ -453,6 +453,7 @@ std::optional<Response> decode_response(const Frame& frame, std::string& error) 
     if (r4) {
         auto& s = r.stall;
         s.present = true;
+        s.cycle_seconds = r.design_version == kDesignVersionR6 ? kFtCycleSecondsR6 : kFtCycleSeconds;
         s.count = f[113];
         s.flags = f[114];
         s.cycles = u64(115);
@@ -829,7 +830,10 @@ std::string describe_stalls(const StallRecord& s) {
         text += ", none of it sent yet";
     if (s.run()) text += "; during a run, " + std::to_string(s.frames) + " DATA frames into it";
     if (s.stop_pending()) text += ", with a STOP pending";
-    if (s.rxf_during())
+    if (s.rxf_during() && s.release5)   // release 5 reads commands during a stall
+        text += s.rxf_at_detection() ? "; the PC had sent data when it was detected (the FPGA reads commands during a stall)"
+                                     : "; the PC sent data during it (the FPGA reads commands during a stall)";
+    else if (s.rxf_during())
         text += s.rxf_at_detection() ? "; the PC had sent data the FPGA could not read"
                                      : "; the PC sent data during it that the FPGA could not read";
     else
@@ -842,6 +846,23 @@ std::string describe_stalls(const StallRecord& s) {
                       s.max_wait_cycles == 0xFFFFFFFFU ? " or more (the field is full; it includes the stall)" : "");
     }
     return text + buf;
+}
+
+std::string ft601_clock_note(std::uint8_t fifo_clock_raw) {
+    switch (fifo_clock_raw) {
+        case 2:
+            return "The FT601 is configured for a 50 MHz FIFO clock: only TDC firmware release 6 works with it. If "
+                   "the FPGA holds release 1 to 5, set the FT601's FIFO clock back to 66.67 MHz with FTDI's FT60X "
+                   "configuration tool (or load release 6)";
+        case 1:
+            return "The FT601 is configured for a 66.67 MHz FIFO clock: TDC firmware releases 1 to 5 work with it. If "
+                   "the FPGA holds release 6, set the FT601's FIFO clock to 50 MHz with FTDI's FT60X configuration "
+                   "tool (or load release 5)";
+        default:
+            return std::string("The FT601 is configured for a ") + (fifo_clock_raw == 0 ? "100 MHz" : fifo_clock_raw == 3 ? "40 MHz" : "unknown") +
+                   " FIFO clock: no TDC firmware release works with it (releases 1 to 5 need 66.67 MHz, release 6 "
+                   "50 MHz; FTDI's FT60X configuration tool sets it)";
+    }
 }
 
 std::string describe_stall_recovery(const StallRecord& s) {

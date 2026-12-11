@@ -1228,6 +1228,7 @@ void test_release5() {
     const GpxConfig c;
     {
         FakeFpga fpga;
+        fpga.release5();
         Session s(fpga, SessionOptions{}, 0xC000);
         auto st = s.sync().status;
         check(st.design_version == kDesignVersionR5 && st.stall.present && st.stall.release5 &&
@@ -1299,6 +1300,45 @@ void test_release5() {
     }
 }
 
+// Release 6 (design 0x54440006): release 5 with the FT601 bus at 50 MHz.  The
+// same 125 fields; the FT-cycle fields count 20 ns cycles.
+void test_release6() {
+    FakeFpga fpga;   // release 6 by default
+    Session s(fpga, SessionOptions{}, 0xF000);
+    auto st = s.sync().status;
+    check(st.design_version == kDesignVersionR6 && kDesignVersion == kDesignVersionR6 && st.lvds.timing.ft_50mhz() &&
+              st.lvds.timing.usb_reset() && st.lvds.timing.compact_supported() && st.stall.present && st.stall.release5 &&
+              std::abs(st.stall.cycle_seconds - 20e-9) < 1e-18 && std::abs(st.lvds.timing.ft_cycle_seconds() - 20e-9) < 1e-18,
+          "release 6: decoded (500 bytes), 20 ns FT cycles");
+    // The same cycle counts as release 5's test, at 20 ns.
+    fpga.stall_fields = {1, 0x58U, 66'666'667U, 0, 52, 3'000'000U};
+    fpga.recovery_fields = {2'000'000U, 3, 0, 0, 0, 0};
+    st = s.status();
+    const auto text = describe_stalls(st.stall);
+    std::printf("  release 6 stall note: %s\n", text.c_str());
+    check(std::abs(st.stall.seconds() - 1.33333334) < 1e-6 && std::abs(st.stall.pre_wait_seconds() - 0.04) < 1e-9 &&
+              std::abs(st.stall.max_wait_seconds() - 0.06) < 1e-9 && text.find("lasted 1.33 s") != std::string::npos &&
+              text.find("0.04 s before the last stall, 0.06 s now") != std::string::npos,
+          "release 6: stall times in 20 ns cycles");
+    check(text.find("the PC sent data during it (the FPGA reads commands during a stall)") != std::string::npos &&
+              text.find("could not read") == std::string::npos,
+          "releases 5 and 6: data from the PC during a stall is not called unreadable");
+    FakeFpga r5;
+    r5.release5();
+    Session s5(r5, SessionOptions{}, 0xF800);
+    const auto st5 = s5.sync().status;
+    check(!st5.lvds.timing.ft_50mhz() && std::abs(st5.stall.cycle_seconds - 15e-9) < 1e-18 &&
+              std::abs(st5.lvds.timing.ft_cycle_seconds() - 15e-9) < 1e-18,
+          "release 5: still 15 ns FT cycles");
+    const auto n50 = ft601_clock_note(2), n66 = ft601_clock_note(1), n100 = ft601_clock_note(0);
+    std::printf("  clock note (50 MHz): %s\n", n50.c_str());
+    check(n50.find("only TDC firmware release 6") != std::string::npos &&
+              n66.find("releases 1 to 5 work") != std::string::npos &&
+              n66.find("release 6, set the FT601's FIFO clock to 50 MHz") != std::string::npos &&
+              n100.find("no TDC firmware release works") != std::string::npos,
+          "FT601 clock notes name the releases each clock suits");
+}
+
 int main() {
     test_gpx_config();
     test_encoding();
@@ -1307,6 +1347,7 @@ int main() {
     test_error_reports();
     test_stall_record();
     test_release5();
+    test_release6();
     test_compact();
     test_run_files();
     test_accumulator();

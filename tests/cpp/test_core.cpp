@@ -178,7 +178,7 @@ static std::vector<timestamp_t> run_stream(Tagger& tagger, timestamp_t duration,
 // the frame allows them (12-24 index bits, <= 18 stop bits) unless `compact`
 // is 0.
 static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t jitter_ps, double rate_hz,
-                    timestamp_t silence_ps, std::uint64_t drop_every, int release = 5, int compact = -1) {
+                    timestamp_t silence_ps, std::uint64_t drop_every, int release = 6, int compact = -1) {
     const bool release1 = release == 1;
     const auto dir = std::filesystem::temp_directory_path() / ("dantagger_test_state_" + std::to_string(getpid()));
     TdcBackend::simulate_unplug();
@@ -187,6 +187,7 @@ static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t ji
     if (release == 2) fake.release2();
     if (release == 3) fake.release3();
     if (release == 4) fake.release4();
+    if (release == 5) fake.release5();
     fake.gpx_ppm = ppm;
     fake.latency_ps = 600000;
     fake.latency_jitter_ps = jitter_ps;
@@ -234,7 +235,8 @@ static void hw_case(const char* name, int ref_bits, double ppm, std::uint64_t ji
                                     : release == 2 ? tdcctl::kDesignVersionR2
                                     : release == 3 ? tdcctl::kDesignVersionR3
                                     : release == 4 ? tdcctl::kDesignVersionR4
-                                                   : tdcctl::kDesignVersionR5));
+                                    : release == 5 ? tdcctl::kDesignVersionR5
+                                                   : tdcctl::kDesignVersionR6));
     }
     const timestamp_t duration = 6'000'000'000 + silence_ps;
     std::vector<std::int32_t> chans;
@@ -312,6 +314,7 @@ static void test_hardware_path() {
     hw_case("R3 policy, compact off, -95 ppm, 1 MHz/ch", 0, -95.0, 1'000'000, 1e6, 0, 0, 3, 0);
     hw_case("R3 image (0x54440003), compact, no drift", 0, 0.0, 0, 50000, 0, 0, 3);
     hw_case("R4 image (0x54440004), compact, no drift", 0, 0.0, 0, 50000, 0, 0, 4);
+    hw_case("R5 image (0x54440005), compact, no drift", 0, 0.0, 0, 50000, 0, 0, 5);
     // Release 2 (64-bit records only), same policy.
     hw_case("R2 policy (24+18), no drift", 0, 0.0, 0, 50000, 0, 0, 2);
     hw_case("R2 policy, 30 s silence, +100 ppm", 0, 100.0, 1'000'000, 20000, 30'000'000'000'000, 0, 2);

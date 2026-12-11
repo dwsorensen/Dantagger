@@ -51,7 +51,7 @@ std::string command_name(const Frame& command) {
 // Ft+ USB cable did).
 const char* kSilentAdvice =
     ". The FT601 (the board's USB chip) took the command, but nothing came back: the USB link or the FT601 is not "
-    "passing data, or the FPGA is not running the TDC image. With TDC firmware release 5, reconnecting resets the "
+    "passing data, or the FPGA is not running the TDC image. With TDC firmware release 5 or 6, reconnecting resets the "
     "FT601 (RESET_USB); with older images, unplug and replug the Ft+ USB cable (the FPGA's reset button does not "
     "reset the FT601)";
 

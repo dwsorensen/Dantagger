@@ -123,11 +123,20 @@ void D3xxTransport::open_by_serial(const std::string& serial) {
         if (decoded.fifo_mode != kFifoMode245 || decoded.channel_config != kChannelConfig1Bidirectional) {
             throw DeviceError("device is not configured for 245 mode with one bidirectional channel");
         }
-        if (options_.expected_fifo_clock &&
+        if (!options_.allowed_fifo_clocks.empty()) {
+            std::string names;
+            bool allowed = false;
+            for (const auto clock : options_.allowed_fifo_clocks) {
+                allowed = allowed || decoded.fifo_clock == static_cast<std::uint8_t>(clock);
+                names += (names.empty() ? "" : " or ") + fifo_clock_name(static_cast<std::uint8_t>(clock));
+            }
+            if (!allowed) throw DeviceError("device FIFOClock is " + fifo_clock_name(decoded.fifo_clock) + ", expected " + names);
+        } else if (options_.expected_fifo_clock &&
             decoded.fifo_clock != static_cast<std::uint8_t>(*options_.expected_fifo_clock)) {
             throw DeviceError("device FIFOClock is " + fifo_clock_name(decoded.fifo_clock) + ", expected " +
                               fifo_clock_name(static_cast<std::uint8_t>(*options_.expected_fifo_clock)));
         }
+        fifo_clock_ = decoded.fifo_clock;
 
         bool have_in = false;
         bool have_out = false;

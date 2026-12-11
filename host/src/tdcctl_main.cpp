@@ -66,7 +66,7 @@ const char* kUsage =
     "  count [SECONDS] [--compact]   count rate per channel: a run of SECONDS (default 1,\n"
     "                                timed by the FPGA window), no file written\n"
     "  stop                          end a run left running\n"
-    "  reset-usb                     release 5: the FPGA resets the FT601 (RESET_USB), for a USB\n"
+    "  reset-usb                     release 5 and 6: the FPGA resets the FT601 (RESET_USB), for a USB\n"
     "                                link that stopped passing data; then connects and shows status\n"
     "Offline:\n"
     "  decode FILE [--csv OUT] [--refclk-hz F] [--test-pattern]\n"
@@ -383,12 +383,14 @@ public:
                 serial = devices[0].serial;
             }
             const auto before = au2ft601::d3xx::usb_device_id_for_serial(serial);
+            std::uint8_t fifo_clock = 0xFF;
             {
                 au2ft601::D3xxTransportOptions transport_options;
-                transport_options.expected_fifo_clock = au2ft601::FifoClock::mhz66;
+                transport_options.allowed_fifo_clocks = {au2ft601::FifoClock::mhz66, au2ft601::FifoClock::mhz50};
                 transport_options.in_urb_buffer_size = static_cast<std::uint32_t>(au2ft601::kFrameSize);
                 au2ft601::D3xxTransport transport(transport_options);
                 transport.open_by_serial(serial);
+                fifo_clock = transport.fifo_clock();
                 Session session(transport, SessionOptions{}, first);
                 session.reset_usb();
                 transport.close();
@@ -405,7 +407,8 @@ public:
             if (!back) {
                 error(before && au2ft601::d3xx::usb_device_id_for_serial(serial) == before
                           ? "the FT601 did not reset (it stayed on USB for 10 s): the FPGA image is older than release 5, "
-                            "or the FPGA is not reading commands; unplug and replug the Ft+ USB cable"
+                            "or the FPGA is not reading commands; unplug and replug the Ft+ USB cable. " +
+                                ft601_clock_note(fifo_clock)
                           : "the FT601 did not come back on USB within 10 s; unplug and replug the Ft+ USB cable");
                 return false;
             }
@@ -513,6 +516,7 @@ private:
         disconnect();
         std::string serial = "SIMULATED";
         std::string usb = "simulated";
+        std::string fifo_clock;   // the FT601's FIFO clock (empty when simulated)
         try {
             const auto first = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                                               std::chrono::system_clock::now().time_since_epoch())
@@ -534,26 +538,37 @@ private:
                 }
                 au2ft601::D3xxTransportOptions transport_options;
                 // Refuses an FT601 that is not in the recorded 245-mode,
-                // one-channel, 66.67 MHz configuration before any byte is sent.
-                transport_options.expected_fifo_clock = au2ft601::FifoClock::mhz66;
+                // one-channel configuration at 66.67 MHz (releases 1-5) or
+                // 50 MHz (release 6) before any byte is sent.
+                transport_options.allowed_fifo_clocks = {au2ft601::FifoClock::mhz66, au2ft601::FifoClock::mhz50};
                 transport_options.in_urb_buffer_size = static_cast<std::uint32_t>(au2ft601::kFrameSize);
                 d3xx_ = std::make_unique<au2ft601::D3xxTransport>(transport_options);
                 d3xx_->open_by_serial(serial);
                 const auto speed = au2ft601::d3xx::usb_speed_for_serial(serial);
                 usb = speed ? *speed + " Mb/s" : "unknown speed";
+                fifo_clock = au2ft601::fifo_clock_name(d3xx_->fifo_clock());
                 session_ = std::make_unique<Session>(*d3xx_, SessionOptions{}, first);
             }
-            const auto report = session_->sync();
+            SyncReport report;
+            try {
+                report = session_->sync();
+            } catch (const SessionError& e) {
+                // Silent: name the FT601's FIFO clock and the releases it suits.
+                if (!e.silent() || !d3xx_) throw;
+                throw SessionError(std::string(e.what()) + ". " + ft601_clock_note(d3xx_->fifo_clock()), true);
+            }
             const auto& t = report.status.lvds.timing;
-            say("Connected to FT601 " + serial + " (USB " + usb + "); TDC firmware " + hex(report.status.design_version, 8) +
-                (t.usb_reset() ? " (release 5, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record, RESET_USB)"
+            say("Connected to FT601 " + serial + " (USB " + usb + (fifo_clock.empty() ? "" : ", FT601 FIFO clock " + fifo_clock) +
+                "); TDC firmware " + hex(report.status.design_version, 8) +
+                (t.ft_50mhz() ? " (release 6: release 5 with the FT601 bus at 50 MHz, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record, RESET_USB)"
+                 : t.usb_reset() ? " (release 5, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record, RESET_USB)"
                  : t.stall_record() ? " (release 4, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record)"
                  : t.compact_supported() ? " (release 3, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records)"
                  : t.release2() ? " (release 2, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR)" : " (release 1)"));
             if (report.stale_frames != 0 || report.discarded_bytes != 0 || report.attempts > 1)
                 say("  cleared leftovers from an earlier session: " + std::to_string(report.stale_frames) + " frames, " +
                     std::to_string(report.discarded_bytes) + " stray bytes");
-            emit(Json("connected").add("serial", serial).add("usb", usb)
+            emit(Json("connected").add("serial", serial).add("usb", usb).add("fifo_clock", fifo_clock)
                      .add("threshold_min_v", kThresholdMinVolts).add("threshold_max_v", kThresholdMaxVolts)
                      .add("stale_frames", static_cast<std::uint64_t>(report.stale_frames)));
             if (show_state || options_.json) show(report.status);

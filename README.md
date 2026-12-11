@@ -107,7 +107,7 @@ README; `docs/SWABIAN_API_USAGE.md`, `docs/GAMEPLAN.md`), with these changes
   powered board reports −0.1004 V, DAC code 0). `reset()` still applies the
   defaults (0.010 V, 1000 Ω). The first open after power-up still configures
   the GPX2 and calibrates.
-- **Every firmware release** (1 to 5), with the frame policy above (release 1 now
+- **Every firmware release** (1 to 6), with the frame policy above (release 1 now
   24 + 20 bits, the format proven on the board; it was 16 + 18; release 2
   24 + 18).
 - `startFor(d)` now always covers exactly `d` of captured tag time: if the
@@ -217,6 +217,17 @@ and enumerates again). Dantagger:
   `tdcctl reset-usb` (works when the board answers nothing).
 
 All of it works at USB 2 (480 Mb/s) as at USB 3.
+
+## The FT601's FIFO clock (release 6)
+
+TDC firmware **release 6** is release 5 with the FT601 bus at **50 MHz**; it
+needs the FT601's FIFO clock set to 50 MHz (FTDI's FT60X configuration tool).
+**Releases 1-5 need 66.67 MHz.** Dantagger accepts an FT601 at either clock,
+shows it on connect (`tdcctl`: `(USB 480 Mb/s, FT601 FIFO clock 50 MHz)`; the
+app's link text), and when the board answers nothing it says which releases
+the FT601's clock suits (an image paired with the other clock is silent: the
+FPGA leaves the bus alone). Release 6's FT-cycle fields count 20 ns cycles;
+the stall record's times are converted accordingly.
 
 ## USB buffering
 

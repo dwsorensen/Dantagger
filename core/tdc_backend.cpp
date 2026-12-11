@@ -200,7 +200,8 @@ std::string pulse_width_problem(const tdcctl::Response& st, double refclk_hz, ti
 
 std::string release_name(std::uint32_t design_version) {
     char buf[96];
-    if (design_version == tdcctl::kDesignVersionR5) std::snprintf(buf, sizeof buf, "Release 5 (design 0x%08X)", design_version);
+    if (design_version == tdcctl::kDesignVersionR6) std::snprintf(buf, sizeof buf, "Release 6 (design 0x%08X, FT601 at 50 MHz)", design_version);
+    else if (design_version == tdcctl::kDesignVersionR5) std::snprintf(buf, sizeof buf, "Release 5 (design 0x%08X)", design_version);
     else if (design_version == tdcctl::kDesignVersionR4) std::snprintf(buf, sizeof buf, "Release 4 (design 0x%08X)", design_version);
     else if (design_version == tdcctl::kDesignVersionR3) std::snprintf(buf, sizeof buf, "Release 3 (design 0x%08X)", design_version);
     else if (design_version == tdcctl::kDesignVersionR2) std::snprintf(buf, sizeof buf, "Release 2 (design 0x%08X)", design_version);
@@ -316,7 +317,11 @@ TdcBackend::TdcBackend(const TdcOptions& options)
         try {
             sync = session_->sync();   // ends a run an earlier process left behind
         } catch (const tdcctl::SessionError& e) {
-            if (!e.silent() || !options.reset_usb_if_silent) throw;
+            if (!e.silent()) throw;
+            // Release 6 runs the FT601 at 50 MHz, releases 1-5 at 66.67 MHz:
+            // an image paired with the other clock stays silent.
+            const std::string clock_note = d3xx_ ? ". " + tdcctl::ft601_clock_note(d3xx_->fifo_clock()) : "";
+            if (!options.reset_usb_if_silent) throw tdcctl::SessionError(e.what() + clock_note, true);
             // Nothing at all came back: the USB link may be wedged (2026-12-10).
             // Release 5 still reads commands then and resets the FT601.
             const std::string first = e.what();
@@ -324,8 +329,8 @@ TdcBackend::TdcBackend(const TdcOptions& options)
                 reset_note = reset_and_reopen();
                 sync = session_->sync();
             } catch (const std::exception& r) {
-                throw DeviceError(first + ". Dantagger then sent RESET_USB (TDC firmware release 5 resets the FT601), "
-                                  "but: " + r.what());
+                throw DeviceError(first + ". Dantagger then sent RESET_USB (TDC firmware release 5 and later "
+                                  "resets the FT601), but: " + r.what() + clock_note);
             }
             reset_note = "the board did not answer at first (its USB link may have been wedged): " + reset_note +
                          ", and the board answered after it";
@@ -363,9 +368,10 @@ void TdcBackend::open_d3xx() {
     usb_note_.clear();
     auto open_with = [&](int u, int q) {
         au2ft601::D3xxTransportOptions transport_options;
-        // Refuses an FT601 that is not in the recorded 245-mode, one-channel,
-        // 66.67 MHz configuration before any byte is sent (as tdcctl).
-        transport_options.expected_fifo_clock = au2ft601::FifoClock::mhz66;
+        // Refuses an FT601 that is not in the recorded 245-mode, one-channel
+        // configuration at 66.67 MHz (releases 1-5) or 50 MHz (release 6)
+        // before any byte is sent (as tdcctl).
+        transport_options.allowed_fifo_clocks = {au2ft601::FifoClock::mhz66, au2ft601::FifoClock::mhz50};
         transport_options.in_urb_buffer_size = static_cast<std::uint32_t>(au2ft601::kFrameSize);
         transport_options.in_urb_count = static_cast<std::uint8_t>(std::clamp(u, 0, 255));
         transport_options.in_urb_buffer_count = static_cast<std::uint16_t>(std::clamp(q, 0, 65535));
@@ -399,7 +405,10 @@ void TdcBackend::open_d3xx() {
         usb_note_ = usb_note_.empty() ? effect : effect + " (" + usb_note_ + ")";
     }
     const auto speed = au2ft601::d3xx::usb_speed_for_serial(serial_);
-    usb_speed_ = speed ? *speed + " Mb/s" : "unknown speed";
+    // The FT601's FIFO clock decides which TDC firmware can talk (releases
+    // 1-5: 66.67 MHz, release 6: 50 MHz), so it is shown with the speed.
+    usb_speed_ = (speed ? *speed + " Mb/s" : "unknown speed") + ", FT601 FIFO clock " +
+                 au2ft601::fifo_clock_name(d3xx_->fifo_clock());
 }
 
 std::string TdcBackend::reset_and_reopen() {
@@ -417,6 +426,7 @@ std::string TdcBackend::reset_and_reopen() {
     const auto id_before = au2ft601::d3xx::usb_device_id_for_serial(serial_);
     session_->reset_usb();
     const auto next = session_->next_transaction();
+    const std::uint8_t fifo_clock = d3xx_ ? d3xx_->fifo_clock() : 0xFF;
     session_.reset();
     if (d3xx_) d3xx_->close();
     d3xx_.reset();
@@ -437,7 +447,8 @@ std::string TdcBackend::reset_and_reopen() {
         if (id_before && au2ft601::d3xx::usb_device_id_for_serial(serial_) == id_before)
             throw DeviceError("the FT601 did not reset (it stayed on USB for " + std::to_string(int(kComeBackSeconds)) +
                               " s after RESET_USB): the FPGA image is older than TDC firmware release 5, or the FPGA is "
-                              "not reading commands. Unplug and replug the Ft+ USB cable");
+                              "not reading commands. Unplug and replug the Ft+ USB cable. " +
+                              tdcctl::ft601_clock_note(fifo_clock));
         throw DeviceError("the FT601 did not come back on USB within " + std::to_string(int(kComeBackSeconds)) +
                           " s of RESET_USB; unplug and replug the Ft+ USB cable");
     }
@@ -462,7 +473,7 @@ std::string TdcBackend::reset_and_reopen() {
 
 std::string TdcBackend::reset_usb() {
     const auto design = last_status().design_version;
-    if (design != 0 && design != tdcctl::kDesignVersionR5)
+    if (design != 0 && design != tdcctl::kDesignVersionR5 && design != tdcctl::kDesignVersionR6)
         throw DeviceError(release_name(design) + " has no RESET_USB (TDC firmware release 5 and later): unplug and replug "
                           "the Ft+ USB cable to reset the FT601");
     if (!open_) throw DeviceError("the TDC board is not open");

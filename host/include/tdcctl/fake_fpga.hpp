@@ -1,8 +1,9 @@
 #pragma once
 
 // Software stand-in for the TDC firmware (--simulate and the host tests),
-// release 5 by default (`release4()` ... `release1()` turn it into an older
-// release).  Release 5's RESET_USB ends a simulated wedge (as the FT601 reset
+// release 6 by default (`release5()` ... `release1()` turn it into an older
+// release; release 6 differs from 5 only in the design version and in its
+// FT-cycle fields counting 20 ns cycles).  Release 5's RESET_USB ends a simulated wedge (as the FT601 reset
 // would) and the run, without a response.  Compact runs go through CompactPacker, the software copy of the
 // FPGA's packer.
 // Protocol-level only, not a timing model: it applies the command rules of
@@ -98,6 +99,7 @@ public:
     void release2() { timing.design = kDesignVersionR2; }
     void release3() { timing.design = kDesignVersionR3; }
     void release4() { timing.design = kDesignVersionR4; }
+    void release5() { timing.design = kDesignVersionR5; }
     // Release 4's link-stall record, fields 113-118, and release 5's fields
     // 119-124 (tests set them; field 123 also counts RESET_USB).
     std::array<std::uint32_t, 6> stall_fields{};
