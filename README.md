@@ -221,8 +221,19 @@ All of it works at USB 2 (480 Mb/s) as at USB 3.
 ## The FT601's FIFO clock (release 6)
 
 TDC firmware **release 6** is release 5 with the FT601 bus at **50 MHz**; it
-needs the FT601's FIFO clock set to 50 MHz (FTDI's FT60X configuration tool).
-**Releases 1-5 need 66.67 MHz.** Dantagger accepts an FT601 at either clock,
+needs the FT601's FIFO clock set to 50 MHz. **Releases 1-5 need 66.67 MHz.**
+`ftcfg` (built and installed with `tdcctl`) sets it; it changes only that
+byte of the FT601's stored configuration, writes once and reads all of it
+back:
+
+```sh
+ftcfg preview --serial 000000000001 --fifo-clock 50 --evidence-dir DIR   # read-only: shows the change
+# then the `ftcfg apply ... --expect-current-sha256 HEX ... --confirm-write` line it prints
+ftcfg verify --serial 000000000001 --expected DIR/apply/apply-expected.bin --evidence-dir DIR2   # read-only
+```
+
+(`--fifo-clock 66` for releases 1-5; `ftcfg restore` writes a saved image
+back; `ftcfg help`.) FTDI's FT60X configuration tool (Windows) does the same. Dantagger accepts an FT601 at either clock,
 shows it on connect (`tdcctl`: `(USB 480 Mb/s, FT601 FIFO clock 50 MHz)`; the
 app's link text), and when the board answers nothing it says which releases
 the FT601's clock suits (an image paired with the other clock is silent: the

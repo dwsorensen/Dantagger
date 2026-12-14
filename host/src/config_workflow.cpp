@@ -273,7 +273,8 @@ int run_config_preview(WorkflowContext& ctx, const std::string& serial, FifoCloc
     const auto backup = ev.dir() / "preview-before.bin";
     ev.say("proposed change (current -> proposed):\n" + diff_text);
     ev.say("To apply after review (writes once, then reads back):\n  " + ctx.program + " apply --serial " + serial +
-           " --fifo-clock " + (target == FifoClock::mhz66 ? "66" : "100") + " --expect-current-sha256 " + sha +
+           " --fifo-clock " + (target == FifoClock::mhz66 ? "66" : target == FifoClock::mhz50 ? "50" : "100") +
+           " --expect-current-sha256 " + sha +
            " --evidence-dir " + (evidence_dir / "apply").string() + " --confirm-write");
     ev.say("To restore this exact pre-change image afterwards:\n  " +
            restore_command(ctx, serial, backup, sha, evidence_dir));

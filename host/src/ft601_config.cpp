@@ -187,8 +187,10 @@ ClockChange make_clock_change(const ConfigImage& current, FifoClock target, Conf
                               std::string& reason) {
     const auto d = decode_config(current);
     const auto target_raw = static_cast<std::uint8_t>(target);
-    if (target != FifoClock::mhz66 && target != FifoClock::mhz100) {
-        reason = "only 66.67 MHz and 100 MHz targets are permitted";
+    // 50 MHz: TDC firmware release 6 (Dantagger addition, 2026-12-14); 40 MHz
+    // is not used by any FPGA image and stays refused.
+    if (target != FifoClock::mhz66 && target != FifoClock::mhz100 && target != FifoClock::mhz50) {
+        reason = "only 66.67 MHz, 50 MHz and 100 MHz targets are permitted";
         return ClockChange::refused;
     }
     if (d.vendor_id != kFtdiVendorId || d.product_id != kFt601ProductId) {

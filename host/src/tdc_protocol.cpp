@@ -852,16 +852,18 @@ std::string ft601_clock_note(std::uint8_t fifo_clock_raw) {
     switch (fifo_clock_raw) {
         case 2:
             return "The FT601 is configured for a 50 MHz FIFO clock: only TDC firmware release 6 works with it. If "
-                   "the FPGA holds release 1 to 5, set the FT601's FIFO clock back to 66.67 MHz with FTDI's FT60X "
-                   "configuration tool (or load release 6)";
+                   "the FPGA holds release 1 to 5, set the FT601's FIFO clock back to 66.67 MHz (ftcfg preview --serial "
+                   "SERIAL --fifo-clock 66 --evidence-dir DIR, then the apply it prints; or FTDI's FT60X "
+                   "configuration tool), or load release 6";
         case 1:
             return "The FT601 is configured for a 66.67 MHz FIFO clock: TDC firmware releases 1 to 5 work with it. If "
-                   "the FPGA holds release 6, set the FT601's FIFO clock to 50 MHz with FTDI's FT60X configuration "
-                   "tool (or load release 5)";
+                   "the FPGA holds release 6, set the FT601's FIFO clock to 50 MHz (ftcfg preview --serial SERIAL "
+                   "--fifo-clock 50 --evidence-dir DIR, then the apply it prints; or FTDI's FT60X configuration "
+                   "tool), or load release 5";
         default:
             return std::string("The FT601 is configured for a ") + (fifo_clock_raw == 0 ? "100 MHz" : fifo_clock_raw == 3 ? "40 MHz" : "unknown") +
                    " FIFO clock: no TDC firmware release works with it (releases 1 to 5 need 66.67 MHz, release 6 "
-                   "50 MHz; FTDI's FT60X configuration tool sets it)";
+                   "50 MHz; ftcfg or FTDI's FT60X configuration tool sets it)";
     }
 }
 

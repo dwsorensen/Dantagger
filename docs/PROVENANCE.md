@@ -38,6 +38,21 @@ on the new Device), `panel_hist1d.cpp` (the histogram plot panel and Gaussian
 fit display), `panel_hist2d.cpp` (the Live 2D Histogram page on HistogramND),
 `device.cpp` (the trigger scan, the count).
 
+## From Test_project (2026-12-14)
+
+User: "copy the ftcfg into Dantagger and update it to support 50 MHz".
+Source `../FPGA/Test_project` at commit `d9b5349` (SHA-256 of the originals in
+`docs/copied_sha256.txt`). `host/src/ft601_config.cpp`,
+`config_workflow.cpp` and their headers were already here (from
+TDC_Firmware, identical to Test_project's).
+
+| Here | Source | Changes |
+|---|---|---|
+| `host/src/ftcfg_main.cpp` | `host/src/ftcfg_main.cpp` | `--fifo-clock 50` (TDC firmware release 6), a 50 MHz enum check, usage text naming which release needs which clock |
+| `host/tests/ftcfg_tests.cpp` | `host/tests/host_tools_tests.cpp`, lines 1-458 (SHA-256 and configuration sections; block reader and echo left out) | 50 MHz allowed (the "50 MHz refused" check is now 40 MHz), `test_fifo_clock_50`, own `main`, the recorded image's path |
+| `host/tests/data/ft601-config-000000000001.bin` | `results/2026-09-21-ft601-readonly/ft601-config-000000000001.bin` | unchanged (this board's FT601 configuration as read 2026-09-21, FIFO clock 100 MHz then) |
+| `host/src/ft601_config.cpp` (`make_clock_change`), `host/src/config_workflow.cpp` (the apply line preview prints) | (from TDC_Firmware) | 50 MHz is an allowed target; 40 MHz stays refused |
+
 ## From SDE/Dantagger
 
 | Here | Source | Changes |

@@ -1,7 +1,7 @@
 """Builds the Dantagger library (CMake is not installed on the lab PC; g++ is driven directly).
 
-    python3 build.py              # build/lib/libdantagger.so, build/tdcctl, build/usb_bench
-    python3 build.py --tests      # + C++ tests (host library, core), run them
+    python3 build.py              # build/lib/libdantagger.so, build/tdcctl, build/ftcfg, build/usb_bench
+    python3 build.py --tests      # + C++ tests (host library, ftcfg, core), run them
     python3 build.py --asan       # the C++ tests under AddressSanitizer + UBSan
     python3 build.py --bench      # + benchmarks (build/bench)
     python3 build.py --python     # + the Python module in place (python/Dantagger), for this interpreter
@@ -11,7 +11,8 @@
 
 The install puts libdantagger.so (+ FTDI's libftd3xx.so beside it), the
 headers (include/dantagger, include/tdcctl, include/au2ft601),
-lib/pkgconfig/dantagger.pc and bin/tdcctl into the prefix.  Python is not
+lib/pkgconfig/dantagger.pc, bin/tdcctl and bin/ftcfg (the FT601
+configuration tool) into the prefix.  Python is not
 installed by it: `/path/to/venv/bin/pip install ./python` builds the module
 for that venv against the installed library (see python/setup.py).  The app
 is its own repository (Dantagger-App) and builds against the installed
@@ -209,6 +210,7 @@ def install(prefix):
     pc.write_text(pc_text(prefix, "${prefix}/lib", "${prefix}/include"))
     files.append(pc)
     put(BUILD / "tdcctl", bindir / "tdcctl", 0o755)
+    put(BUILD / "ftcfg", bindir / "ftcfg", 0o755)
     share.mkdir(parents=True, exist_ok=True)
     manifest.write_text("".join(f"{f}\n" for f in files))
     print(f"installed Dantagger {VERSION_STR} into {prefix} ({len(files)} files; list in {manifest})")
@@ -275,7 +277,11 @@ def main():
     link(cli, BUILD / "tdcctl", tool_link)
     usb = compile_all([ROOT / "tools" / "usb_bench.cpp"], "tools", base, 1)
     link(usb, BUILD / "usb_bench", tool_link)
-    print("built build/tdcctl, build/usb_bench")
+    # ftcfg: the FT601's persistent configuration (FIFO clock 66.67 / 50 / 100 MHz);
+    # it calls FTDI's D3XX directly, so it also links libftd3xx (in build/lib).
+    cfg = compile_all([HOST / "src" / "ftcfg_main.cpp"], "cli", base + HOST_WARN, 1)
+    link(cfg, BUILD / "ftcfg", tool_link + ["-lftd3xx"])
+    print("built build/tdcctl, build/ftcfg, build/usb_bench")
 
     if args.tests:
         tflags = [f for f in base if f != "-DNDEBUG"]
@@ -283,9 +289,12 @@ def main():
         link(lib + host_t, BUILD / "tdc_tests", d3xx_link)
         rtl = compile_all([HOST / "tests" / "rtl_frames.cpp"], "tests_host", tflags + HOST_WARN, 1)
         link(lib + rtl, BUILD / "rtl_frames", d3xx_link)
+        cfg_t = compile_all([HOST / "tests" / "ftcfg_tests.cpp"], "tests_host", tflags + HOST_WARN, 1)
+        link(lib + cfg_t, BUILD / "ftcfg_tests", d3xx_link)
         core_t = compile_all([ROOT / "tests" / "cpp" / "test_core.cpp"], "tests_core", tflags, 1)
         link(lib + core_t, BUILD / "cpp_tests", d3xx_link)
         run(BUILD / "tdc_tests")
+        run(BUILD / "ftcfg_tests", str(HOST / "tests" / "data" / "ft601-config-000000000001.bin"))
         run(BUILD / "cpp_tests")
 
     if args.asan:

@@ -1,5 +1,6 @@
 build/
 data/
+!host/tests/data/
 __pycache__/
 *.pyc
 python/Dantagger/_dantagger*.so
