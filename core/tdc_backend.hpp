@@ -120,7 +120,7 @@ struct TdcOptions {
     // 2026-12-10), send RESET_USB once (TDC firmware release 5 resets the
     // FT601; older images ignore it), wait for the FT601 to come back and try
     // again.  open_notes() says so when it happened.
-    bool reset_usb_if_silent{true};
+    bool reset_usb_if_silent{true};   // also off when DANTAGGER_NO_AUTO_USB_RESET=1 (stall diagnosis)
 };
 
 // The GPX2 configuration of the frame policy above, for an image with

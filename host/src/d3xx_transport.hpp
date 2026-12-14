@@ -11,6 +11,8 @@
 
 namespace au2ft601 {
 
+class UsbTrace;
+
 struct D3xxTransportOptions {
     // open_by_serial refuses a device whose FIFOClock differs from this.
     std::optional<FifoClock> expected_fifo_clock;
@@ -65,12 +67,21 @@ public:
     // The FT_HANDLE, for measurement tools that call D3XX directly.
     void* native_handle() const { return handle_; }
 
+    // Stall diagnosis (tdcctl stall-probe): FT_AbortPipe / FT_FlushPipe on the
+    // channel-1 IN pipe (0x82).  Abort cancels the library's outstanding reads
+    // on this PC; flush is a request sent to the FT601.
+    IoResult abort_in_pipe();
+    IoResult flush_in_pipe();
+    // The transfer trace (DANTAGGER_USB_TRACE), or nullptr.
+    UsbTrace* trace() const { return trace_.get(); }
+
 private:
     struct Pipeline;
     IoResult read_pipelined(std::uint8_t* destination, std::size_t capacity, std::uint32_t timeout_ms);
 
     D3xxTransportOptions options_;
     std::unique_ptr<Pipeline> pipeline_;
+    std::shared_ptr<UsbTrace> trace_;
     std::vector<std::uint8_t> stash_;  // reaped when pipelining failed to start
     unsigned in_urb_count_{0};         // effective IN URB count after open
     void* handle_{nullptr};

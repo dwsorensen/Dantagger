@@ -218,6 +218,45 @@ and enumerates again). Dantagger:
 
 All of it works at USB 2 (480 Mb/s) as at USB 3.
 
+### Finding which layer is stuck (`docs/STALL_DIAGNOSIS.md`)
+
+The freeze recurs with release 6 (FT601 bus at 50 MHz), so it is not the
+FPGA's output timing. Three tools localise it from one freeze; the runbook
+`docs/STALL_DIAGNOSIS.md` says how to run them (written for an agent on the
+lab PC):
+
+- `tdcctl stall-probe`, run while the board is still frozen, climbs a
+  ladder and stops at the first step after which data flows:
+  1. reopen and listen;
+  2. `FT_AbortPipe` on the IN pipe;
+  3. `FT_FlushPipe`;
+  4. USB port reset (`USBDEVFS_RESET`);
+  5. RESET_USB.
+
+  The step that worked names the layer: host software, D3XX/USB stack, the
+  FT601's IN pipe, its USB side, or its FIFO side. Once data flows it reads
+  the full status. `--rehearse` runs every step on a healthy link, with
+  STATUS after each.
+- `sudo python3 tools/usb_capture.py --out DIR` records the FT601's USB
+  transfers with usbmon (dumpcap, tcpdump or the kernel's text interface) in
+  a ring of files (2 GB by default), plus the FT601's bus and device number
+  over time. It only watches.
+- `DANTAGGER_USB_TRACE=DIR` makes the library keep its last 20 000 FTDI
+  calls (open, submit, complete, read, write, abort, flush) and write them to
+  DIR on close and when streaming reads return no data for 1 s.
+  `DANTAGGER_NO_AUTO_USB_RESET=1` stops the open-time RESET_USB, so a
+  reconnect cannot clear a freeze before the probe.
+
+`python3 tools/usb_capture_summary.py DIR --trace DIR/trace [--at HH:MM:SS]`
+turns the capture into a report:
+
+- per endpoint, the transfers and how they ended;
+- the gaps in data from the FT601;
+- for the stall: the reads the PC had waiting and how much of the gap it
+  kept asking, the commands accepted, USB errors, device-number changes, the
+  transfers around its start, and the trace lines;
+- a plain reading of all this.
+
 ## The FT601's FIFO clock (release 6)
 
 TDC firmware **release 6** is release 5 with the FT601 bus at **50 MHz**; it

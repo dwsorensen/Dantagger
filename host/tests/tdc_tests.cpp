@@ -6,8 +6,10 @@
 #include "tdcctl/gauss_fit.hpp"
 #include "tdcctl/histogram.hpp"
 #include "tdcctl/run_file.hpp"
+#include "tdcctl/stall_probe.hpp"
 #include "tdcctl/tdc_protocol.hpp"
 #include "tdcctl/tdc_session.hpp"
+#include "usb_trace.hpp"
 
 #include <algorithm>
 #include <array>
@@ -20,6 +22,10 @@
 #include <random>
 #include <string>
 #include <vector>
+#include <unistd.h>
+#include <iterator>
+#include <stdexcept>
+#include <sstream>
 
 using namespace tdcctl;
 
@@ -1339,6 +1345,174 @@ void test_release6() {
           "FT601 clock notes name the releases each clock suits");
 }
 
+// A link whose stall clears after a given remedy (1 reopen ... 5 RESET_USB;
+// 0 never).  It records the calls so the order can be checked.
+class FakeProbeLink final : public ProbeLink {
+public:
+    explicit FakeProbeLink(int clears_at) : clears_at_(clears_at) {}
+    std::string open() override {
+        calls.push_back("open");
+        if (open_fails) throw std::runtime_error("FT_Create failed");
+        is_open = true;
+        return "fake FT601";
+    }
+    void close() override {
+        calls.push_back("close");
+        is_open = false;
+    }
+    std::size_t listen(std::uint32_t, std::string& first) override {
+        calls.push_back("listen");
+        if (!is_open) throw std::runtime_error("not open");
+        // Step 1 is the first listen after the opening.
+        const bool stalled = clears_at_ == 0 || remedies_done < clears_at_ - 1;
+        if (stalled && !healthy) return 0;
+        if (healthy) return 0;   // an idle healthy board sends nothing unasked
+        first = "a5 5a";
+        return 4096;
+    }
+    std::string status_exchange() override {
+        calls.push_back("status");
+        if (!is_open) throw std::runtime_error("not open");
+        if (!healthy && (clears_at_ == 0 || remedies_done < clears_at_ - 1)) throw std::runtime_error("no answer");
+        return "STATUS answered";
+    }
+    std::string remedy(const std::string& name) {
+        calls.push_back(name);
+        ++remedies_done;   // counts attempts: the ladder position, failed or not
+        if (name == fail_remedy) {
+            is_open = false;
+            throw std::runtime_error(name + " failed");
+        }
+        return name + " done";
+    }
+    std::string abort_in() override { return remedy("abort"); }
+    std::string flush_in() override { return remedy("flush"); }
+    std::string port_reset() override { return remedy("port_reset"); }
+    std::string reset_usb() override { return remedy("reset_usb"); }
+
+    std::vector<std::string> calls;
+    bool open_fails{false};
+    bool healthy{false};
+    bool is_open{false};
+    std::string fail_remedy;
+
+private:
+    int clears_at_;
+    int remedies_done{0};
+};
+
+void test_stall_probe() {
+    std::printf("stall probe\n");
+    for (int clears_at = 1; clears_at <= 5; ++clears_at) {
+        FakeProbeLink link(clears_at);
+        const auto r = run_stall_probe(link, ProbeOptions{}, nullptr);
+        check(r.recovered_step == clears_at, "stall probe: recovered at step " + std::to_string(clears_at) +
+                                                 " (got " + std::to_string(r.recovered_step) + ")");
+        check(r.verdict == stall_probe_meaning(clears_at) && !r.verdict.empty(), "stall probe: verdict of step " +
+                                                                                    std::to_string(clears_at));
+        // Remedies are applied in ladder order and stop at the first that works.
+        const std::vector<std::string> ladder{"abort", "flush", "port_reset", "reset_usb"};
+        std::vector<std::string> applied;
+        for (const auto& c : link.calls) {
+            if (std::find(ladder.begin(), ladder.end(), c) != ladder.end()) applied.push_back(c);
+        }
+        check(applied == std::vector<std::string>(ladder.begin(), ladder.begin() + (clears_at - 1)),
+              "stall probe: remedies in order, none after the one that worked (step " + std::to_string(clears_at) + ")");
+        // Nothing is sent to the FPGA (STATUS) in a stall probe that recovers by listening.
+        check(std::count(link.calls.begin(), link.calls.end(), "status") == 0,
+              "stall probe: no STATUS sent while probing (step " + std::to_string(clears_at) + ")");
+        check(link.calls.size() >= 2 && link.calls[0] == "open" && link.calls[1] == "listen",
+              "stall probe: the first thing after opening is listening");
+    }
+    {
+        FakeProbeLink link(0);
+        const auto r = run_stall_probe(link, ProbeOptions{}, nullptr);
+        check(r.recovered_step == 0 && r.verdict == stall_probe_meaning(0), "stall probe: not recovered by any step");
+        check(std::count(link.calls.begin(), link.calls.end(), "reset_usb") == 1 &&
+                  std::count(link.calls.begin(), link.calls.end(), "status") == 1,
+              "stall probe: after RESET_USB with nothing heard, it asks STATUS once");
+    }
+    {
+        FakeProbeLink link(5);
+        link.open_fails = true;
+        const auto r = run_stall_probe(link, ProbeOptions{}, nullptr);
+        check(r.recovered_step == -1 && link.calls.size() == 1, "stall probe: an FT601 that cannot be opened stops it");
+    }
+    {
+        // A failed port reset leaves the link closed: the ladder reopens and goes on to RESET_USB.
+        FakeProbeLink link(5);
+        link.fail_remedy = "port_reset";
+        std::vector<std::string> lines;
+        const auto r = run_stall_probe(link, ProbeOptions{}, [&](const std::string& l) { lines.push_back(l); });
+        check(r.recovered_step == 5 && r.lines == lines, "stall probe: goes on after a failed port reset");
+    }
+    {
+        FakeProbeLink link(0);
+        link.healthy = true;
+        ProbeOptions o;
+        o.rehearse = true;
+        const auto r = run_stall_probe(link, o, nullptr);
+        check(r.rehearsal_ok && std::count(link.calls.begin(), link.calls.end(), "status") == 6,
+              "stall probe rehearsal: STATUS before and after each of the 5 steps");
+        check(std::count(link.calls.begin(), link.calls.end(), "reset_usb") == 1 &&
+                  std::count(link.calls.begin(), link.calls.end(), "port_reset") == 1,
+              "stall probe rehearsal: every remedy applied once");
+    }
+    {
+        FakeProbeLink link(0);
+        link.healthy = true;
+        link.fail_remedy = "flush";
+        ProbeOptions o;
+        o.rehearse = true;
+        const auto r = run_stall_probe(link, o, nullptr);
+        check(!r.rehearsal_ok && r.lines.back().find("REHEARSAL FAIL") == 0, "stall probe rehearsal: a failing step fails it");
+    }
+}
+
+void test_usb_trace() {
+    std::printf("USB transfer trace\n");
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / ("tdc_tests_usbtrace_" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    au2ft601::UsbTrace trace(dir.string(), [](std::uint32_t s) { return s == 0 ? std::string("FT_OK") : "S" + std::to_string(s); },
+                             8, 1000000000);
+    using T = au2ft601::UsbTrace;
+    const std::int64_t t0 = 1765749600LL * 1000000000LL;
+    trace.set_context("serial: 000000000001\nUSB speed: 480 Mb/s");
+    trace.record_at(t0, T::kOpen, 0, 0, 0, 0);
+    for (int i = 0; i < 10; ++i) trace.record_at(t0 + i * 1000000, T::kComplete, 0, 4096, 4096, static_cast<std::uint32_t>(i % 4));
+    check(trace.files().empty(), "trace: no file while data flows");
+    // D3XX ends idle reads every ~100 ms with nothing: 0.9 s is not a gap yet, 1.0 s is.
+    trace.record_at(t0 + 9000000 + 900000000, T::kComplete, 19, 0, 4096, 1);
+    check(trace.files().empty(), "trace: 0.9 s without data is not a gap");
+    trace.record_at(t0 + 9000000 + 1000000000, T::kComplete, 19, 0, 4096, 2);
+    check(trace.files().size() == 1, "trace: a file when reads return nothing for 1 s after data");
+    trace.record_at(t0 + 9000000 + 1100000000, T::kComplete, 19, 0, 4096, 3);
+    check(trace.files().size() == 1, "trace: one file per gap");
+    std::ifstream in(trace.files()[0]);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::size_t events = 0;
+    std::istringstream lines(text);
+    std::string line, last;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line[0] != '#') {
+            ++events;
+            last = line;
+        }
+    }
+    check(events == 8 && text.find("# serial: 000000000001") != std::string::npos &&
+              text.find("# kinds:") != std::string::npos && text.find("no-data-1s") != std::string::npos,
+          "trace: the file holds the last 8 events (ring), the context and the legend");
+    check(last.find(" C 2 S19 0 4096") != std::string::npos && last.find("1765749601.009000") == 0,
+          "trace: the newest event is last, with its epoch time (got '" + last + "')");
+    // Data again, then another gap: a second file.
+    trace.record_at(t0 + 3000000000LL, T::kComplete, 0, 4096, 4096, 0);
+    trace.record_at(t0 + 4000000000LL, T::kComplete, 19, 0, 4096, 1);
+    check(trace.files().size() == 2, "trace: a new gap after data writes a new file");
+    check(!trace.dump("close").empty() && trace.files().size() == 3, "trace: dump on request");
+    fs::remove_all(dir);
+}
+
 int main() {
     test_gpx_config();
     test_encoding();
@@ -1354,6 +1528,8 @@ int main() {
     test_histogram2d();
     test_projection();
     test_gauss_fit();
+    test_stall_probe();
+    test_usb_trace();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

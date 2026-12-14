@@ -27,6 +27,25 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## User instructions
 
+- 2026-12-14 (TDC_Firmware): release 6 "DOES NOT STOP THE FREEZING" (lab
+  PC, ~5 min into streaming). Plan A+B approved: "Yes, the lab PC has sudo.
+  Write instruction for the lab PC's agent. Get to it! Push! I should be able
+  to pull this on the lab computer and have an agent run it and know what is
+  happening." Done in 0.3.1:
+  - `tdcctl stall-probe` (`host/src/stall_probe.cpp`, ladder: reopen /
+    `FT_AbortPipe` / `FT_FlushPipe` / USB port reset / RESET_USB;
+    `--rehearse`);
+  - `DANTAGGER_USB_TRACE` (`host/src/usb_trace.cpp`, hooks in
+    `d3xx_transport.cpp`);
+  - `DANTAGGER_NO_AUTO_USB_RESET`;
+  - `tools/usb_capture.py` (usbmon, needs sudo) and
+    `tools/usb_capture_summary.py` (tests `tests/test_usb_capture.py`);
+  - the runbook **`docs/STALL_DIAGNOSIS.md`**.
+
+  **An agent on the lab PC asked to run the stall diagnosis: read
+  `docs/STALL_DIAGNOSIS.md` and follow it.** Nothing here has run on the
+  board or under sudo yet: the board is on the lab PC, and this machine has
+  no passwordless sudo.
 - 2026-12-14 (TDC_Firmware): "Please copy the ftcfg into Dantagger and update
   it to support 50 MHz. Please make the change, config the chip, confirm it,
   then report back". Done: `host/src/ftcfg_main.cpp` from Test_project
@@ -669,3 +688,15 @@ record; for app work read Dantagger-App's AGENTS.md.
 - 2026-12-14: `ftcfg` (FT601 configuration tool, from Test_project) with
   50 MHz for TDC firmware release 6; its tests; installed with `tdcctl`; the
   clock note names it. FT601 on the board set to 50 MHz with it.
+- 2026-12-14: 0.3.1, link-stall diagnosis:
+  - `tdcctl stall-probe`;
+  - the `DANTAGGER_USB_TRACE` transfer trace;
+  - `DANTAGGER_NO_AUTO_USB_RESET`;
+  - `tools/usb_capture.py` and `tools/usb_capture_summary.py`;
+  - the lab PC runbook `docs/STALL_DIAGNOSIS.md`.
+
+  Tests: host 239 checks (stall-probe ladder and rehearsal against a fake
+  link, trace ring and gap dumps); `tests/test_usb_capture.py` 8 (synthetic
+  pcap 64/48-byte headers and text captures, the PC kept asking or stopped
+  asking, EPIPE, idle gap against stall gap, `--at`, trace merge, capture
+  dry runs). Not yet run on the board.

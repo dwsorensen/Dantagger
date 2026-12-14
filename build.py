@@ -40,9 +40,9 @@ PYBIND = TP / "pybind11" / "include"
 
 HOST = ROOT / "host"
 HOST_CORE = [HOST / "src" / f"{f}.cpp" for f in ("protocol", "tdc_protocol", "tdc_session", "run_file", "histogram",
-                                                 "gauss_fit")]
+                                                 "gauss_fit", "stall_probe")]
 HOST_D3XX = [HOST / "src" / f"{f}.cpp" for f in ("ft601_config", "sha256", "config_workflow", "d3xx_common",
-                                                 "d3xx_transport")]
+                                                 "d3xx_transport", "usb_trace")]
 CORE = sorted((ROOT / "core").glob("*.cpp"))
 INCLUDES = [ROOT / "core", HOST / "include", HOST / "src"]
 WARN = ["-Wall", "-Wextra"]

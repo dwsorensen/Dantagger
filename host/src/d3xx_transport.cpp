@@ -1,6 +1,7 @@
 #include "d3xx_transport.hpp"
 
 #include "d3xx_common.hpp"
+#include "usb_trace.hpp"
 
 #include "ftd3xx.h"
 
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <sstream>
+#include <unistd.h>
 
 namespace au2ft601 {
 namespace {
@@ -42,7 +44,10 @@ struct D3xxTransport::Pipeline {
     bool failed{false};
 };
 
-D3xxTransport::D3xxTransport(D3xxTransportOptions options) : options_(options) {}
+D3xxTransport::D3xxTransport(D3xxTransportOptions options)
+    : options_(options), trace_(UsbTrace::from_environment([](std::uint32_t status) {
+          return d3xx::status_name(static_cast<FT_STATUS>(status));
+      })) {}
 
 D3xxTransport::~D3xxTransport() { close(); }
 
@@ -175,6 +180,12 @@ void D3xxTransport::open_by_serial(const std::string& serial) {
              << ", stop-on-underrun " << effective.fStopReadingOnURBUnderrun
              << "\nread API: FT_ReadPipeEx(FIFO index 0); endpoints 0x82 IN / 0x02 OUT present\n";
         session_info_ = info.str();
+        if (trace_) {
+            const auto id = d3xx::usb_device_id_for_serial(serial);
+            trace_->set_context(session_info_ + "USB bus-device: " + (id ? *id : std::string("unknown")) +
+                                "\nprocess: " + std::to_string(::getpid()));
+            trace_->record(UsbTrace::kOpen, FT_OK, 0, 0, 0);
+        }
     } catch (...) {
         close();
         throw;
@@ -192,8 +203,26 @@ void D3xxTransport::close() noexcept {
     if (handle_ != nullptr) {
         (void)FT_Close(static_cast<FT_HANDLE>(handle_));
         handle_ = nullptr;
+        if (trace_) {
+            trace_->record(UsbTrace::kClose, FT_OK, 0, 0, 0);
+            (void)trace_->dump("close");
+        }
     }
     stash_.clear();
+}
+
+IoResult D3xxTransport::abort_in_pipe() {
+    if (handle_ == nullptr) return IoResult{IoStatus::error, 0, 0, "not open"};
+    const FT_STATUS status = FT_AbortPipe(static_cast<FT_HANDLE>(handle_), kInEndpoint);
+    if (trace_) trace_->record(UsbTrace::kAbort, status, 0, 0, 0);
+    return IoResult{map_status(status), 0, status, d3xx::status_name(status)};
+}
+
+IoResult D3xxTransport::flush_in_pipe() {
+    if (handle_ == nullptr) return IoResult{IoStatus::error, 0, 0, "not open"};
+    const FT_STATUS status = FT_FlushPipe(static_cast<FT_HANDLE>(handle_), kInEndpoint);
+    if (trace_) trace_->record(UsbTrace::kFlush, status, 0, 0, 0);
+    return IoResult{map_status(status), 0, status, d3xx::status_name(status)};
 }
 
 IoResult D3xxTransport::read(std::uint8_t* destination, std::size_t capacity, std::uint32_t timeout_ms) {
@@ -212,6 +241,7 @@ IoResult D3xxTransport::read(std::uint8_t* destination, std::size_t capacity, st
     ULONG transferred = 0;
     const FT_STATUS status = FT_ReadPipeEx(static_cast<FT_HANDLE>(handle_), kFifoIndex, destination,
                                            static_cast<ULONG>(capacity), &transferred, timeout_ms);
+    if (trace_) trace_->record(UsbTrace::kRead, status, transferred, static_cast<std::uint32_t>(capacity), 0);
     return IoResult{map_status(status), transferred, status, status == FT_OK ? "" : d3xx::status_name(status)};
 }
 
@@ -223,6 +253,7 @@ IoResult D3xxTransport::write(const std::uint8_t* source, std::size_t size, std:
     const FT_STATUS status = FT_WritePipeEx(static_cast<FT_HANDLE>(handle_), kFifoIndex,
                                             const_cast<std::uint8_t*>(source), static_cast<ULONG>(size),
                                             &transferred, timeout_ms);
+    if (trace_) trace_->record(UsbTrace::kWrite, status, transferred, static_cast<std::uint32_t>(size), 0);
     return IoResult{map_status(status), transferred, status, status == FT_OK ? "" : d3xx::status_name(status)};
 }
 
@@ -254,6 +285,14 @@ unsigned D3xxTransport::begin_pipelined_reads(std::size_t read_bytes, unsigned d
                              static_cast<ULONG>(read_bytes), &transferred, &pipeline->overlapped[slot]);
         ok = status == FT_IO_PENDING || status == FT_OK;
         pipeline->pending[slot] = ok;
+        if (trace_) {
+            trace_->record(UsbTrace::kSubmit, status, 0, static_cast<std::uint32_t>(read_bytes),
+                           static_cast<std::uint32_t>(slot));
+        }
+    }
+    if (trace_) {
+        trace_->record(UsbTrace::kBegin, ok ? FT_OK : FT_OTHER_ERROR, 0, static_cast<std::uint32_t>(read_bytes),
+                       static_cast<std::uint32_t>(depth));
     }
     pipeline_ = std::move(pipeline);
     if (!ok) {
@@ -299,6 +338,10 @@ IoResult D3xxTransport::read_pipelined(std::uint8_t* destination, std::size_t ca
             continue;
         }
         p.pending[slot] = false;
+        if (trace_) {
+            trace_->record(UsbTrace::kComplete, status, transferred,
+                           static_cast<std::uint32_t>(p.buffers[slot].size()), static_cast<std::uint32_t>(slot));
+        }
         if (status != FT_OK && status != FT_TIMEOUT) {
             p.failed = true;
             return IoResult{IoStatus::error, 0, status, d3xx::status_name(status)};
@@ -311,6 +354,10 @@ IoResult D3xxTransport::read_pipelined(std::uint8_t* destination, std::size_t ca
         ULONG ignored = 0;
         status = FT_ReadPipeAsync(handle, kFifoIndex, p.buffers[slot].data(), static_cast<ULONG>(buffer.size()),
                                   &ignored, &p.overlapped[slot]);
+        if (trace_) {
+            trace_->record(UsbTrace::kSubmit, status, 0, static_cast<std::uint32_t>(buffer.size()),
+                           static_cast<std::uint32_t>(slot));
+        }
         if (status != FT_IO_PENDING && status != FT_OK) {
             p.failed = true;
         } else {
@@ -353,12 +400,17 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
             (void)FT_AbortPipe(handle, kInEndpoint);
             (void)FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, TRUE);
         }
+        if (trace_) {
+            trace_->record(UsbTrace::kComplete, status, transferred,
+                           static_cast<std::uint32_t>(p.buffers[slot].size()), static_cast<std::uint32_t>(slot));
+        }
         const std::size_t got = std::min<std::size_t>(transferred, p.buffers[slot].size());
         leftover.insert(leftover.end(), p.buffers[slot].begin(), p.buffers[slot].begin() + static_cast<std::ptrdiff_t>(got));
     }
     for (auto& overlapped : p.overlapped) {
         (void)FT_ReleaseOverlapped(handle, &overlapped);
     }
+    if (trace_) trace_->record(UsbTrace::kEnd, FT_OK, static_cast<std::uint32_t>(leftover.size()), 0, 0);
     return leftover;
 }
 

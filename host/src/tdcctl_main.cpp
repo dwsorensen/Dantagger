@@ -10,6 +10,7 @@
 #include "d3xx_transport.hpp"
 #include "tdcctl/fake_fpga.hpp"
 #include "tdcctl/run_file.hpp"
+#include "tdcctl/stall_probe.hpp"
 #include "tdcctl/tdc_protocol.hpp"
 #include "tdcctl/tdc_session.hpp"
 
@@ -29,6 +30,13 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <linux/usbdevice_fs.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 
 using namespace tdcctl;
 
@@ -68,6 +76,12 @@ const char* kUsage =
     "  stop                          end a run left running\n"
     "  reset-usb                     release 5 and 6: the FPGA resets the FT601 (RESET_USB), for a USB\n"
     "                                link that stopped passing data; then connects and shows status\n"
+    "  stall-probe [--rehearse] [--listen-ms N]\n"
+    "                                link-stall diagnosis (close the app first): while the board is\n"
+    "                                stalled, try reopen / FT_AbortPipe / FT_FlushPipe / USB port reset /\n"
+    "                                RESET_USB in turn, listening after each, and say which one brought\n"
+    "                                data back; then show the status (stall record).  --rehearse: on a\n"
+    "                                healthy idle link, check every step works (docs/STALL_DIAGNOSIS.md)\n"
     "Offline:\n"
     "  decode FILE [--csv OUT] [--refclk-hz F] [--test-pattern]\n"
     "                                records -> CSV (channel, time_ps, ...); --test-pattern counts\n"
@@ -347,6 +361,150 @@ private:
     std::deque<std::string> lines_;
 };
 
+// The stall probe's link to a real FT601 (tdcctl stall-probe; the ladder is
+// tdcctl::run_stall_probe).  Opens with the same transfer settings as tdcctl.
+class D3xxProbeLink final : public ProbeLink {
+public:
+    explicit D3xxProbeLink(std::string serial) : serial_(std::move(serial)) {}
+    ~D3xxProbeLink() override { close(); }
+
+    std::string open() override {
+        close();
+        au2ft601::D3xxTransportOptions options;
+        options.allowed_fifo_clocks = {au2ft601::FifoClock::mhz66, au2ft601::FifoClock::mhz50};
+        options.in_urb_buffer_size = static_cast<std::uint32_t>(au2ft601::kFrameSize);
+        auto transport = std::make_unique<au2ft601::D3xxTransport>(options);
+        transport->open_by_serial(serial_);
+        transport_ = std::move(transport);
+        return where();
+    }
+    void close() override { transport_.reset(); }
+
+    std::size_t listen(std::uint32_t ms, std::string& first) override {
+        need_open();
+        std::vector<std::uint8_t> buffer(65536);
+        std::size_t total = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto r = transport_->read(buffer.data(), buffer.size(), 200);
+            for (std::size_t i = 0; i < r.bytes && first.size() < 3 * 16; ++i) {
+                char byte[4];
+                std::snprintf(byte, sizeof byte, "%02x ", buffer[i]);
+                first += byte;
+            }
+            total += r.bytes;
+            if (r.status == au2ft601::IoStatus::error) {
+                throw std::runtime_error("read failed: " + r.detail);
+            }
+        }
+        if (!first.empty()) first.pop_back();
+        return total;
+    }
+
+    std::string status_exchange() override {
+        need_open();
+        Session session(*transport_, SessionOptions{}, next_transaction());
+        const auto r = session.status();
+        return "STATUS answered (" + status_name(r.status) + ", design " + hex(r.design_version, 8) + ")";
+    }
+
+    std::string abort_in() override {
+        need_open();
+        const auto r = transport_->abort_in_pipe();
+        return "FT_AbortPipe(0x82): " + r.detail;
+    }
+    std::string flush_in() override {
+        need_open();
+        const auto r = transport_->flush_in_pipe();
+        return "FT_FlushPipe(0x82): " + r.detail;
+    }
+
+    // USBDEVFS_RESET on the FT601's device node (the kernel resets the USB
+    // port and re-enumerates the device), then reopen.
+    std::string port_reset() override {
+        const auto id = au2ft601::d3xx::usb_device_id_for_serial(serial_);
+        if (!id) throw std::runtime_error("the FT601 is not on USB (no sysfs entry for serial " + serial_ + ")");
+        unsigned bus = 0, dev = 0;
+        if (std::sscanf(id->c_str(), "%u-%u", &bus, &dev) != 2) throw std::runtime_error("bad USB id " + *id);
+        close();
+        char node[64];
+        std::snprintf(node, sizeof node, "/dev/bus/usb/%03u/%03u", bus, dev);
+        const int fd = ::open(node, O_WRONLY);
+        if (fd < 0) throw std::runtime_error(std::string("cannot open ") + node + ": " + std::strerror(errno));
+        const int rc = ::ioctl(fd, USBDEVFS_RESET, 0);
+        const int saved = errno;
+        ::close(fd);
+        std::string detail = std::string("USBDEVFS_RESET on ") + node + " (" + *id + "): " +
+                             (rc == 0 ? "ok" : std::string("failed: ") + std::strerror(saved));
+        const auto start = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        detail += "; " + reopen_within(10.0, start);
+        return detail;
+    }
+
+    std::string reset_usb() override {
+        need_open();
+        const auto before = au2ft601::d3xx::usb_device_id_for_serial(serial_);
+        {
+            Session session(*transport_, SessionOptions{}, next_transaction());
+            session.reset_usb();
+        }
+        close();
+        const auto start = std::chrono::steady_clock::now();
+        const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+        bool changed = false;
+        while (seconds() < 10.0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const auto id = au2ft601::d3xx::usb_device_id_for_serial(serial_);
+            if (id && before && *id != *before) { changed = true; break; }
+        }
+        if (!changed) {
+            throw std::runtime_error("RESET_USB sent, but the FT601 did not leave USB and come back within 10 s "
+                                     "(the FPGA did not act on it)");
+        }
+        std::string detail = "RESET_USB sent; the FT601 came back on USB after " + fixed(seconds(), 1) + " s";
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        return detail + "; " + reopen_within(10.0, start);
+    }
+
+private:
+    void need_open() const {
+        if (!transport_) throw std::runtime_error("the FT601 is not open");
+    }
+    std::string where() const {
+        const auto id = au2ft601::d3xx::usb_device_id_for_serial(serial_);
+        const auto speed = au2ft601::d3xx::usb_speed_for_serial(serial_);
+        return "FT601 " + serial_ + " at USB " + (id ? *id : std::string("?")) + ", " +
+               (speed ? *speed + " Mb/s" : std::string("unknown speed")) + ", FIFO clock " +
+               (transport_ ? au2ft601::fifo_clock_name(transport_->fifo_clock()) : std::string("?"));
+    }
+    std::string reopen_within(double limit_s, std::chrono::steady_clock::time_point start) {
+        std::string last;
+        while (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < limit_s) {
+            try {
+                return "reopened: " + open();
+            } catch (const std::exception& e) {
+                last = e.what();
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            }
+        }
+        throw std::runtime_error("could not reopen the FT601 within " + fixed(limit_s, 0) + " s: " + last);
+    }
+    std::uint64_t next_transaction() {
+        if (transaction_ == 0) {
+            transaction_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                          std::chrono::system_clock::now().time_since_epoch())
+                                                          .count())
+                           << 8U;
+        }
+        return transaction_ += 256;
+    }
+
+    std::string serial_;
+    std::unique_ptr<au2ft601::D3xxTransport> transport_;
+    std::uint64_t transaction_{0};
+};
+
 class App {
 public:
     explicit App(Options options) : options_(std::move(options)) {}
@@ -356,6 +514,7 @@ public:
         if (words[0] == "list") return list();
         if (words[0] == "decode") return execute(words) ? 0 : 1;
         if (words[0] == "reset-usb") return reset_usb() ? 0 : 1;
+        if (words[0] == "stall-probe") return stall_probe(words) ? 0 : 1;
         if (!connect(false)) return 1;
         return execute(words) ? 0 : 1;
     }
@@ -427,6 +586,69 @@ public:
         }
     }
 
+
+    // tdcctl stall-probe [--rehearse] [--listen-ms N]: the recovery ladder
+    // (tdcctl/stall_probe.hpp), then (not rehearsing) a normal connect and the
+    // full status, which holds the FPGA's stall record.
+    bool stall_probe(const std::vector<std::string>& words) {
+        ProbeOptions probe;
+        for (std::size_t i = 1; i < words.size(); ++i) {
+            if (words[i] == "--rehearse") {
+                probe.rehearse = true;
+            } else if (words[i] == "--listen-ms" && i + 1 < words.size()) {
+                probe.listen_ms = static_cast<std::uint32_t>(std::stoul(words[++i]));
+            } else {
+                error("stall-probe: unknown option " + words[i]);
+                return false;
+            }
+        }
+        if (options_.simulate) {
+            error("stall-probe needs a real FT601 (not --simulate)");
+            return false;
+        }
+        disconnect();
+        std::string serial = options_.serial;
+        if (serial.empty()) {
+            const auto devices = au2ft601::d3xx::enumerate_devices();
+            if (devices.size() != 1) {
+                error(devices.empty() ? "no FT601 found; is the Ft+ USB cable connected?"
+                                      : "more than one FT601 found; choose one with --serial");
+                return false;
+            }
+            serial = devices[0].serial;
+        }
+        const auto stamp = [] {
+            const auto now = std::chrono::system_clock::now();
+            const auto t = std::chrono::system_clock::to_time_t(now);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+            std::tm local{};
+            localtime_r(&t, &local);
+            char buf[48];
+            std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &local);
+            char out[64];
+            std::snprintf(out, sizeof out, "%s.%03d", buf, static_cast<int>(ms));
+            return std::string(out);
+        };
+        ProbeResult result;
+        {
+            D3xxProbeLink link(serial);
+            result = run_stall_probe(link, probe, [&](const std::string& line) {
+                say(stamp() + "  " + line);
+                emit(Json("probe").add("time", stamp()).add("line", line));
+            });
+        }
+        if (probe.rehearse) return result.rehearsal_ok;
+        say(stamp() + "  connecting normally to read the status and the FPGA's stall record");
+        bool connected = false;
+        for (int attempt = 0; attempt < 3 && !connected; ++attempt) {
+            if (attempt != 0) std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+            connected = connect(true);
+        }
+        if (connected) (void)execute({"status"});
+        say(stamp() + "  STALL PROBE RESULT: " +
+            (result.recovered_step > 0 ? "recovered at " + result.step_name : std::string("not recovered")));
+        return result.recovered_step > 0;
+    }
 
     int serve() {
         options_.json = true;
