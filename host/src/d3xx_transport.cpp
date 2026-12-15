@@ -1,5 +1,6 @@
 #include "d3xx_transport.hpp"
 
+#include "au2ft601/protocol.hpp"
 #include "d3xx_common.hpp"
 #include "usb_trace.hpp"
 
@@ -10,6 +11,8 @@
 #include <cstring>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
+#include <thread>
 #include <unistd.h>
 
 namespace au2ft601 {
@@ -21,6 +24,17 @@ constexpr UCHAR kOutEndpoint = 0x02;  // channel 1 OUT, validated from descripto
 
 static_assert(sizeof(FT_60XCONFIGURATION) == kFt601ConfigSize, "FT_60XCONFIGURATION size");
 static_assert(sizeof(ULONG) == 4, "D3XX ULONG is 32-bit on Linux");
+
+using SteadyClock = std::chrono::steady_clock;
+
+double steady_seconds() {
+    return std::chrono::duration<double>(SteadyClock::now().time_since_epoch()).count();
+}
+
+// The session's default streaming request (SessionOptions: 8 x 256 KiB), for
+// the read-mode description only.
+constexpr std::size_t kSessionReadBytes = 64 * 4096;
+constexpr unsigned kSessionDepth = 8;
 
 IoStatus map_status(FT_STATUS status) {
     if (status == FT_OK) {
@@ -38,6 +52,8 @@ struct D3xxTransport::Pipeline {
     std::vector<OVERLAPPED> overlapped;
     std::vector<std::vector<std::uint8_t>> buffers;
     std::vector<bool> pending;
+    std::vector<SteadyClock::time_point> submitted;
+    ReadPlan plan;
     std::size_t head{0};
     std::vector<std::uint8_t> carry;
     std::size_t carry_at{0};
@@ -63,6 +79,11 @@ void D3xxTransport::open_by_serial(const std::string& serial) {
     if (handle_ != nullptr) {
         throw DeviceError("transport is already open");
     }
+    try {
+        mode_ = read_mode_from_environment();
+    } catch (const std::invalid_argument& e) {
+        throw DeviceError(e.what());
+    }
     const auto listed = d3xx::require_unique(d3xx::enumerate_devices(), serial);
     const auto speed = d3xx::usb_speed_for_serial(serial);
     std::uint32_t urb = options_.in_urb_buffer_size;
@@ -84,7 +105,10 @@ void D3xxTransport::open_by_serial(const std::string& serial) {
     conf.pipe[FT_PIPE_DIR_IN].fPipeNotUsed = FALSE;
     conf.pipe[FT_PIPE_DIR_OUT].fPipeNotUsed = FALSE;
     conf.pipe[FT_PIPE_DIR_IN].dwURBBufferSize = urb;
-    conf.pipe[FT_PIPE_DIR_IN].bURBCount = options_.in_urb_count;  // < 2 selects the library default
+    // The stress and nocancel read modes keep 64 reads in flight.
+    const std::uint8_t urb_count = static_cast<std::uint8_t>(
+        std::max<unsigned>(options_.in_urb_count, read_mode_min_urb_count(mode_)));
+    conf.pipe[FT_PIPE_DIR_IN].bURBCount = urb_count;  // < 2 selects the library default
     conf.pipe[FT_PIPE_DIR_IN].wURBBufferCount = options_.in_urb_buffer_count;  // < 2: default
     conf.pipe[FT_PIPE_DIR_IN].fNonThreadSafeTransfer = options_.non_thread_safe ? TRUE : FALSE;
     conf.pipe[FT_PIPE_DIR_OUT].fNonThreadSafeTransfer = options_.non_thread_safe ? TRUE : FALSE;
@@ -113,9 +137,9 @@ void D3xxTransport::open_by_serial(const std::string& serial) {
                               " differs from requested " + std::to_string(urb));
         }
         in_urb_count_ = in.bURBCount;
-        if (options_.in_urb_count >= 2 && in.bURBCount != options_.in_urb_count) {
+        if (urb_count >= 2 && in.bURBCount != urb_count) {
             throw DeviceError("effective IN URB count " + std::to_string(static_cast<unsigned>(in.bURBCount)) +
-                              " differs from requested " + std::to_string(static_cast<unsigned>(options_.in_urb_count)));
+                              " differs from requested " + std::to_string(static_cast<unsigned>(urb_count)));
         }
 
         FT_60XCONFIGURATION config{};
@@ -178,7 +202,8 @@ void D3xxTransport::open_by_serial(const std::string& serial) {
              << static_cast<unsigned>(in.bURBCount) << ", URB buffer count " << in.wURBBufferCount
              << ", non-thread-safe " << in.fNonThreadSafeTransfer
              << ", stop-on-underrun " << effective.fStopReadingOnURBUnderrun
-             << "\nread API: FT_ReadPipeEx(FIFO index 0); endpoints 0x82 IN / 0x02 OUT present\n";
+             << "\nread API: FT_ReadPipeEx(FIFO index 0); endpoints 0x82 IN / 0x02 OUT present"
+             << "\n" << describe_read_mode(mode_, in.bURBCount, kSessionReadBytes, kSessionDepth, kFrameSize) << "\n";
         session_info_ = info.str();
         if (trace_) {
             const auto id = d3xx::usb_device_id_for_serial(serial);
@@ -209,6 +234,16 @@ void D3xxTransport::close() noexcept {
         }
     }
     stash_.clear();
+}
+
+std::string D3xxTransport::read_mode_text() const {
+    return describe_read_mode(mode_, in_urb_count_, kSessionReadBytes, kSessionDepth, kFrameSize);
+}
+
+void D3xxTransport::set_in_pipe_timeout(int ms) {
+    const FT_STATUS status = FT_SetPipeTimeout(static_cast<FT_HANDLE>(handle_), kInEndpoint, static_cast<DWORD>(ms));
+    pipe_timeout_note_ = "FT_SetPipeTimeout(0x82, " + std::to_string(ms) + " ms): " + d3xx::status_name(status);
+    if (trace_) trace_->record(UsbTrace::kPipeTimeout, status, 0, static_cast<std::uint32_t>(ms), 0);
 }
 
 IoResult D3xxTransport::abort_in_pipe() {
@@ -258,16 +293,23 @@ IoResult D3xxTransport::write(const std::uint8_t* source, std::size_t size, std:
 }
 
 unsigned D3xxTransport::begin_pipelined_reads(std::size_t read_bytes, unsigned depth) {
-    depth = std::min(depth, in_urb_count_);
+    // DANTAGGER_READ_MODE may change the size, depth, pipe timeout and pacing.
+    const ReadPlan plan = plan_reads(mode_, read_bytes, depth, in_urb_count_, kFrameSize);
+    depth = plan.depth;
+    read_bytes = plan.read_bytes;
     if (handle_ == nullptr || pipeline_ || depth == 0 || read_bytes == 0 ||
         read_bytes > std::numeric_limits<ULONG>::max()) {
         return 0;
     }
     const auto handle = static_cast<FT_HANDLE>(handle_);
+    if (plan.pipe_timeout_ms >= 0) set_in_pipe_timeout(plan.pipe_timeout_ms);
+    stats_ = ReadStats{};
     auto pipeline = std::make_unique<Pipeline>();
+    pipeline->plan = plan;
     pipeline->overlapped.resize(depth);
     pipeline->buffers.assign(depth, std::vector<std::uint8_t>(read_bytes));
     pipeline->pending.assign(depth, false);
+    pipeline->submitted.assign(depth, SteadyClock::now());
     for (std::size_t slot = 0; slot < depth; ++slot) {
         std::memset(&pipeline->overlapped[slot], 0, sizeof(OVERLAPPED));
         if (FT_InitializeOverlapped(handle, &pipeline->overlapped[slot]) != FT_OK) {
@@ -279,6 +321,8 @@ unsigned D3xxTransport::begin_pipelined_reads(std::size_t read_bytes, unsigned d
     }
     bool ok = true;
     for (std::size_t slot = 0; ok && slot < depth; ++slot) {
+        if (slot != 0 && plan.stagger_us != 0) std::this_thread::sleep_for(std::chrono::microseconds(plan.stagger_us));
+        pipeline->submitted[slot] = SteadyClock::now();
         ULONG transferred = 0;
         const FT_STATUS status =
             FT_ReadPipeAsync(handle, kFifoIndex, pipeline->buffers[slot].data(),
@@ -329,15 +373,22 @@ IoResult D3xxTransport::read_pipelined(std::uint8_t* destination, std::size_t ca
     while (true) {
         const std::size_t slot = p.head;
         ULONG transferred = 0;
-        // Returns when the read fills or D3XX ends it (about 100 ms).
-        FT_STATUS status = FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, TRUE);
-        if (status == FT_IO_INCOMPLETE) {
+        // Waiting: returns when the read fills or D3XX ends it (about 100 ms).
+        // Polling (nocancel: no pipe timeout, a read may wait for ever): asks
+        // without waiting, so the caller's deadline still holds.
+        FT_STATUS status = FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, p.plan.poll ? FALSE : TRUE);
+        if (status == FT_IO_INCOMPLETE || (p.plan.poll && status == FT_IO_PENDING)) {
             if (std::chrono::steady_clock::now() >= deadline) {
+                if (trace_) trace_->record(UsbTrace::kWait, status, 0, static_cast<std::uint32_t>(timeout_ms), 0);
                 return IoResult{IoStatus::timeout, 0, status, d3xx::status_name(status)};
             }
+            if (p.plan.poll) std::this_thread::sleep_for(std::chrono::microseconds(50));
             continue;
         }
         p.pending[slot] = false;
+        stats_.add(status == FT_OK, status == FT_TIMEOUT, transferred, p.buffers[slot].size(),
+                   std::chrono::duration<double, std::milli>(SteadyClock::now() - p.submitted[slot]).count(),
+                   steady_seconds());
         if (trace_) {
             trace_->record(UsbTrace::kComplete, status, transferred,
                            static_cast<std::uint32_t>(p.buffers[slot].size()), static_cast<std::uint32_t>(slot));
@@ -352,6 +403,7 @@ IoResult D3xxTransport::read_pipelined(std::uint8_t* destination, std::size_t ca
         p.carry_at = 0;
         // Resubmit before handing the bytes over, so the link never idles.
         ULONG ignored = 0;
+        p.submitted[slot] = SteadyClock::now();
         status = FT_ReadPipeAsync(handle, kFifoIndex, p.buffers[slot].data(), static_cast<ULONG>(buffer.size()),
                                   &ignored, &p.overlapped[slot]);
         if (trace_) {
@@ -385,20 +437,67 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
     std::vector<std::uint8_t> leftover(p.carry.begin() + static_cast<std::ptrdiff_t>(p.carry_at), p.carry.end());
     const auto handle = static_cast<FT_HANDLE>(handle_);
     const std::size_t depth = p.overlapped.size();
+    // nocancel: with no pipe timeout the reads still waiting never end by
+    // themselves.  Give them 300 ms (a frame in flight), then abort the pipe
+    // (FT_AbortPipe: also the FT601's session abort) and reap them.  Every
+    // read of the run has been taken by then (the final response arrived), or
+    // the run failed.
+    std::vector<bool> done(depth, false);
+    std::vector<bool> aborted(depth, false);
+    std::vector<ULONG> got_bytes(depth, 0);
+    std::vector<FT_STATUS> got_status(depth, FT_IO_INCOMPLETE);
+    if (p.plan.poll) {
+        const auto give_up = SteadyClock::now() + std::chrono::milliseconds(300);
+        bool waiting = true;
+        while (waiting) {
+            waiting = false;
+            for (std::size_t slot = 0; slot < depth; ++slot) {
+                if (!p.pending[slot] || done[slot]) continue;
+                ULONG transferred = 0;
+                const FT_STATUS status = FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, FALSE);
+                if (status == FT_IO_INCOMPLETE || status == FT_IO_PENDING) {
+                    waiting = true;
+                } else {
+                    done[slot] = true;
+                    got_bytes[slot] = transferred;
+                    got_status[slot] = status;
+                }
+            }
+            if (!waiting || SteadyClock::now() >= give_up) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (waiting) {
+            const FT_STATUS status = FT_AbortPipe(handle, kInEndpoint);
+            if (trace_) trace_->record(UsbTrace::kAbort, status, 0, 0, 0xFFFF);
+            for (std::size_t slot = 0; slot < depth; ++slot) {
+                if (p.pending[slot] && !done[slot]) {
+                    aborted[slot] = true;
+                    ++stats_.aborted_at_end;
+                }
+            }
+        }
+    }
     for (std::size_t i = 0; i < depth; ++i) {
         const std::size_t slot = (p.head + i) % depth;
         if (!p.pending[slot]) {
             continue;
         }
-        ULONG transferred = 0;
-        FT_STATUS status = FT_IO_INCOMPLETE;
-        for (int attempts = 0; status == FT_IO_INCOMPLETE && attempts < 100; ++attempts) {
+        ULONG transferred = got_bytes[slot];
+        FT_STATUS status = got_status[slot];
+        for (int attempts = 0; !done[slot] && status == FT_IO_INCOMPLETE && attempts < 100; ++attempts) {
             status = FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, TRUE);
         }
         if (status == FT_IO_INCOMPLETE) {
             // Never observed: cancel rather than release a read D3XX still owns.
             (void)FT_AbortPipe(handle, kInEndpoint);
             (void)FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, TRUE);
+        }
+        // A read the end-of-session abort ended is counted as such, not as a
+        // read D3XX ended by itself (read-test's verdict depends on it).
+        if (!aborted[slot] || transferred != 0) {
+            stats_.add(status == FT_OK, status == FT_TIMEOUT, transferred, p.buffers[slot].size(),
+                       std::chrono::duration<double, std::milli>(SteadyClock::now() - p.submitted[slot]).count(),
+                       steady_seconds());
         }
         if (trace_) {
             trace_->record(UsbTrace::kComplete, status, transferred,
@@ -410,7 +509,11 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
     for (auto& overlapped : p.overlapped) {
         (void)FT_ReleaseOverlapped(handle, &overlapped);
     }
-    if (trace_) trace_->record(UsbTrace::kEnd, FT_OK, static_cast<std::uint32_t>(leftover.size()), 0, 0);
+    if (p.plan.pipe_timeout_ms >= 0) set_in_pipe_timeout(kDocumentedPipeTimeoutMs);
+    if (trace_) {
+        trace_->record(UsbTrace::kEnd, FT_OK, static_cast<std::uint32_t>(leftover.size()), 0, 0);
+        trace_->add_note(std::string(read_mode_name(p.plan.mode)) + " mode, " + stats_.text());
+    }
     return leftover;
 }
 

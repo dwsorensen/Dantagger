@@ -44,7 +44,10 @@ def scenario(kind="nak"):
     for i in range(3000):            # 3 s, a frame every ms
         t = T0 + 0.001 * (i + 1)
         u = pending.pop(0)
-        ev.append((t, u, "C", 3, 0x82, dev, 0, 4096, bytes([0xA5, 0x5A, 0, 0x10]) * 8))
+        # "cancelled": as on the lab PC 2026-12-15, D3XX ends the reads early:
+        # the data arrives in completions with status ENOENT and bytes.
+        ev.append((t, u, "C", 3, 0x82, dev, -2 if kind == "cancelled" else 0, 4096 if kind != "cancelled" else 2048,
+                   bytes([0xA5, 0x5A, 0, 0x10]) * 8))
         u2 = new_urb()
         ev.append((t + 0.00001, u2, "S", 3, 0x82, dev, -115, 4096, b""))
         pending.append(u2)
@@ -82,6 +85,11 @@ def scenario(kind="nak"):
         u = new_urb()
         ev.append((gap_end + 0.001 * i, u, "S", 3, 0x82, dev, -115, 4096, b""))
         ev.append((gap_end + 0.001 * i + 0.0005, u, "C", 3, 0x82, dev, 0, 4096, bytes([0xA5, 0x5A, 0, 0x20]) * 8))
+    if kind == "epipe":
+        # D3XX's control probes at open, refused by the FT601 (normal), also inside the gap.
+        for t_open in (T0 - 0.01, last_data + 5.0):
+            for i in range(6):
+                ev.append((t_open + 0.0001 * i, 0x7000 + i, "C", 2, 0x80, 7, -32, 0, b""))
     # An unrelated device on the same bus (a mouse) must be ignored.
     for i in range(50):
         ev.append((T0 + 0.5 * i, 0x9000 + i, "C", 1, 0x81, 3, 0, 4, b"\x00\x01\x00\x00"))
@@ -157,6 +165,15 @@ def test_summary_nak_all_formats():
         assert os.path.exists(os.path.join(d, "summary.txt"))
 
 
+def test_summary_data_in_cancelled_reads():
+    text = run_summary(make_dir("cancelled", "pcap"))
+    assert "for 20.0 s" in text and "The PC kept asking" in text, text      # dated from the last bytes, not the last ok
+    assert "no stall" not in text and text.count(" s, the PC asking") == 1, text   # no false gaps during the run
+    assert "ended early WITH bytes (part-filled): 3000 (600.0 per second of streaming)" in text, text
+    assert "read sizes asked: 4096 B x" in text, text
+    assert "lifetime from submit to early end" in text, text
+
+
 def test_summary_host_stopped():
     text = run_summary(make_dir("stopped", "pcap"))
     assert "The PC stopped asking for data" in text and "waiting for 0 % of the gap" in text, text
@@ -165,7 +182,9 @@ def test_summary_host_stopped():
 
 def test_summary_usb_error():
     text = run_summary(make_dir("epipe", "pcap"))
-    assert "USB ERRORS (1)" in text and "EPIPE" in text, text
+    assert "USB ERRORS (1)" in text and "EPIPE" in text, text   # the bulk one, not the 12 control probes
+    assert "Control requests refused (EPIPE on endpoint 0) at device opens: 12" in text, text
+    assert "USB errors during the gap: EPIPE (endpoint halted: the device answered STALL) x1." in text, text
     assert "An endpoint halt (EPIPE)" in text, text
 
 

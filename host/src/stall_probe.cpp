@@ -147,11 +147,28 @@ ProbeResult run_stall_probe(ProbeLink& link, const ProbeOptions& options,
                 result.step_name = name;
                 break;
             }
-            if (step == 5) {
-                // After a chip reset the FPGA may have nothing queued: ask.
-                say("  " + link.status_exchange());
-                result.recovered_step = 5;
+            // Silence alone does not mean still stalled: the FPGA may have
+            // nothing left to send (a STOP during the stall discards the run's
+            // data), and D3XX drops bytes that land in a read it is cancelling
+            // (lab PC 2026-12-15: recovered at step 2, reported at step 5).  Ask:
+            // during a stall the FPGA reads STATUS and drops it (release 5/6),
+            // so an answer means data moves again.
+            try {
+                say("  STATUS: " + link.status_exchange());
+                result.recovered_step = step;
                 result.step_name = name;
+                break;
+            } catch (const std::exception& e) {
+                say("  STATUS: no answer (" + what(e) + ")");
+                if (step >= 4) {
+                    try {   // a failed exchange may leave the link closed
+                        link.close();
+                        say("  reopened: " + link.open());
+                    } catch (const std::exception& again) {
+                        say("  could not reopen: " + what(again));
+                        break;
+                    }
+                }
             }
         } catch (const std::exception& e) {
             say("  FAILED: " + what(e));

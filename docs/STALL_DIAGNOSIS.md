@@ -1,6 +1,16 @@
 # Link-stall diagnosis on the lab PC (runbook for the lab PC's agent)
 
-Written 2026-12-14 for Dantagger 0.3.1. **If you are an agent on the lab PC
+Written 2026-12-14 for Dantagger 0.3.1; updated 2026-12-15 (0.3.2) after the
+first run:
+
+- the repositories on the lab PC are in `~/git`;
+- `sudo` asks for a password there, so the user starts the capture in their
+  own terminal;
+- the link was USB 3 that day;
+- the probe now asks STATUS after every step;
+- the summary counts reads D3XX ended early as data.
+
+The follow-up test is `docs/READ_MODE_TEST.md`. **If you are an agent on the lab PC
 and the user asked you to run the stall diagnosis: read this whole file,
 then follow it step by step.** Report back as described in "What to send
 back". When something here does not match what you see, stop and tell the
@@ -58,13 +68,13 @@ Two tools answer this together, from one freeze:
   Reconnect, and do not replug anything before `tdcctl stall-probe` has
   run.** Any of those clears the stall and destroys the evidence. The probe
   does the resets itself, in order.
-- USB 2 (480 Mb/s) is normal on this PC. It is not a fault, so do not try to
+- USB 2 (480 Mb/s) or USB 3 (5000 Mb/s, seen 2026-12-15) are both normal on this PC. It is not a fault, so do not try to
   fix it. Everything here works at USB 2.
 
 ## Step 0: update and build (about 5 minutes)
 
 ```sh
-cd ~/dws/Dantagger                       # or wherever the Dantagger repository is on this PC
+cd ~/git/Dantagger                       # or wherever the Dantagger repository is on this PC
 git pull
 python3.10 build.py --install            # this PC needs python3.10 for build.py
 which tdcctl                             # ~/.local/bin/tdcctl (on PATH)
@@ -75,11 +85,11 @@ dantagger --version                      # "... Dantagger library 0.3.1 ...": th
 The Dantagger app (`../Dantagger-App`) needs no rebuild. The library it
 loads is updated by the install above, and `dantagger --version` shows which
 one it loads. If the app does not start, rebuild it:
-`cd ~/dws/Dantagger-App && git pull && python3.10 build.py --install`.
+`cd ~/git/Dantagger_App && git pull && python3.10 build.py --install`.
 
 If the user streams from Python instead of the app, reinstall the Python
 package into that venv after the library install, as the README describes
-(`/path/to/venv/bin/pip install ~/dws/Dantagger/python`).
+(`/path/to/venv/bin/pip install ~/git/Dantagger/python`).
 
 ## Step 1: check the board (read-only)
 
@@ -128,7 +138,7 @@ in your session (with Claude Code: type `! sudo -v`), or to start the
 capture in a terminal of their own with the same command. Then go on.
 
 ```sh
-cd ~/dws/Dantagger
+cd ~/git/Dantagger
 sudo -n true && echo sudo ok
 sudo -n python3 tools/usb_capture.py --out ~/stall-rehearsal > ~/stall-rehearsal.out 2>&1 &
 sleep 5; cat ~/stall-rehearsal.out                      # names the FT601 and the method
@@ -158,7 +168,7 @@ Use one folder per attempt, named with the date and time:
 
 ```sh
 D=~/stall-$(date +%Y%m%d-%H%M); echo "$D"             # write the folder name down: later steps need it
-cd ~/dws/Dantagger
+cd ~/git/Dantagger
 sudo -n python3 tools/usb_capture.py --out "$D" > "$D.capture.out" 2>&1 &
 sleep 5; cat "$D.capture.out"                         # check it is capturing
 ```
@@ -209,7 +219,9 @@ Do these in order, **promptly**, within a few minutes:
    tdcctl stall-probe 2>&1 | tee "$D/probe.txt"
    ```
 
-   It takes from a few seconds to about a minute. It prints each step and
+   After each step it listens, then asks STATUS. During a stall the FPGA
+   drops the STATUS; once data moves again, it answers. It takes from a few
+   seconds to about a minute. It prints each step and
    ends with `STALL PROBE RESULT` and a `VERDICT:` line. When the board
    recovers, it then reads the full status, including the FPGA's stall
    record, into the same output.
@@ -220,7 +232,7 @@ Do these in order, **promptly**, within a few minutes:
 6. Summarise:
 
    ```sh
-   cd ~/dws/Dantagger
+   cd ~/git/Dantagger
    python3 tools/usb_capture_summary.py "$D" --trace "$D/trace" --at HH:MM:SS
    ```
 

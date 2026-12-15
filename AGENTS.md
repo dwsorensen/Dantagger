@@ -1,6 +1,6 @@
 # Dantagger (library): agent instructions and project record
 
-Last updated: 2026-12-14
+Last updated: 2026-12-15
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
@@ -27,6 +27,26 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## User instructions
 
+- 2026-12-15 (TDC_Firmware): after the lab PC diagnosis (stall = the FT601's
+  IN read session stuck, cleared by FT_AbortPipe), "update dantagger to just
+  do the stress test and the no-cancel run to see if that is it. I don't
+  want to implement auto-recovery yet ... Write agent instructions just like
+  last time ... Push when done." Done in 0.3.2:
+  - `DANTAGGER_READ_MODE=default|stress|nocancel` (`host/src/read_mode.*`,
+    applied in `D3xxTransport::begin_pipelined_reads`; default unchanged);
+  - `tdcctl read-test`;
+  - read statistics in `count`/`stream` and the trace;
+  - the probe asks STATUS after each step;
+  - the summary counts early-ended reads with bytes as data and reports
+    read endings;
+  - the capture makes a user-owned `trace/`;
+  - the runbook **`docs/READ_MODE_TEST.md`**.
+
+  **No automatic recovery** (user's decision): a stall still fails the run
+  as before. **An agent on the lab PC asked to run the read-mode test: read
+  `docs/READ_MODE_TEST.md` and follow it.** Not yet run on the board; the
+  D3XX behaviour of the modes (pipe timeout honoured or not, polling) is
+  measured by its step 2.
 - 2026-12-14 (TDC_Firmware): release 6 "DOES NOT STOP THE FREEZING" (lab
   PC, ~5 min into streaming). Plan A+B approved: "Yes, the lab PC has sudo.
   Write instruction for the lab PC's agent. Get to it! Push! I should be able
@@ -700,3 +720,13 @@ record; for app work read Dantagger-App's AGENTS.md.
   pcap 64/48-byte headers and text captures, the PC kept asking or stopped
   asking, EPIPE, idle gap against stall gap, `--at`, trace merge, capture
   dry runs). Not yet run on the board.
+- 2026-12-15: 0.3.2, read-mode test of the stall trigger:
+  - `DANTAGGER_READ_MODE` with `stress` / `nocancel`;
+  - `tdcctl read-test`;
+  - `ReadStats`;
+  - the probe asks STATUS after each step;
+  - summary fixes, checked against the real lab capture: stall dated
+    12:51:59.593 for 228.2 s, no false gaps, control-endpoint EPIPEs at open
+    no longer reported as errors;
+  - the capture's `trace/` is user-owned;
+  - `docs/READ_MODE_TEST.md`.

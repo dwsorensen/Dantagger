@@ -76,6 +76,9 @@ const char* kUsage =
     "  stop                          end a run left running\n"
     "  reset-usb                     release 5 and 6: the FPGA resets the FT601 (RESET_USB), for a USB\n"
     "                                link that stopped passing data; then connects and shows status\n"
+    "  read-test [SECONDS]           with the board idle, hold the streaming reads of the current\n"
+    "                                DANTAGGER_READ_MODE (default|stress|nocancel) for SECONDS (3) and\n"
+    "                                report how D3XX ended them (docs/READ_MODE_TEST.md)\n"
     "  stall-probe [--rehearse] [--listen-ms N]\n"
     "                                link-stall diagnosis (close the app first): while the board is\n"
     "                                stalled, try reopen / FT_AbortPipe / FT_FlushPipe / USB port reset /\n"
@@ -515,6 +518,7 @@ public:
         if (words[0] == "decode") return execute(words) ? 0 : 1;
         if (words[0] == "reset-usb") return reset_usb() ? 0 : 1;
         if (words[0] == "stall-probe") return stall_probe(words) ? 0 : 1;
+        if (words[0] == "read-test") return read_test(words) ? 0 : 1;
         if (!connect(false)) return 1;
         return execute(words) ? 0 : 1;
     }
@@ -648,6 +652,73 @@ public:
         say(stamp() + "  STALL PROBE RESULT: " +
             (result.recovered_step > 0 ? "recovered at " + result.step_name : std::string("not recovered")));
         return result.recovered_step > 0;
+    }
+
+    // tdcctl read-test [SECONDS]: with the board idle (no run), keep the
+    // streaming reads of the current DANTAGGER_READ_MODE waiting for SECONDS
+    // and report how they ended: does D3XX honour the mode's pipe timeout?
+    bool read_test(const std::vector<std::string>& words) {
+        double seconds = 3.0;
+        if (words.size() > 2 || (words.size() == 2 && !(std::istringstream(words[1]) >> seconds))) {
+            error("read-test: usage read-test [SECONDS]");
+            return false;
+        }
+        seconds = std::clamp(seconds, 0.5, 60.0);
+        if (options_.simulate) {
+            error("read-test needs a real FT601 (not --simulate)");
+            return false;
+        }
+        if (!connect(true)) return false;
+        say(d3xx_->read_mode_text());
+        const SessionOptions defaults;
+        const unsigned depth = d3xx_->begin_pipelined_reads(defaults.pipeline_read_bytes, defaults.pipeline_depth);
+        if (depth == 0) {
+            error("read-test: the pipelined reads did not start");
+            return false;
+        }
+        if (!d3xx_->pipe_timeout_note().empty()) say(d3xx_->pipe_timeout_note());
+        say("holding " + std::to_string(depth) + " reads for " + fixed(seconds, 1) + " s with the board idle ...");
+        std::vector<std::uint8_t> buffer(1U << 20U);
+        std::uint64_t bytes = 0;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+        while (std::chrono::steady_clock::now() < until) bytes += d3xx_->read(buffer.data(), buffer.size(), 200).bytes;
+        bytes += d3xx_->end_pipelined_reads().size();
+        const auto& st = d3xx_->read_stats();
+        say(st.text());
+        if (!d3xx_->pipe_timeout_note().empty()) say("after the test: " + d3xx_->pipe_timeout_note());
+        const double life = au2ft601::median_ms(st.empty_lifetimes_ms);
+        std::string verdict;
+        switch (d3xx_->read_mode()) {
+        case au2ft601::ReadMode::normal:
+            verdict = st.empty ? "D3XX ended idle reads after about " + fixed(life, 0) + " ms by itself (expected ~100 ms)"
+                               : "no idle read ended by itself (unexpected in the default mode)";
+            break;
+        case au2ft601::ReadMode::stress:
+            verdict = st.empty == 0 ? "no idle read ended by itself (unexpected)"
+                      : life < 30.0 ? "the 10 ms pipe timeout is in effect: idle reads ended after about " +
+                                          fixed(life, 0) + " ms"
+                                    : "D3XX ignored the 10 ms pipe timeout: idle reads ended after about " +
+                                          fixed(life, 0) + " ms; the stress comes from the staggered submissions only";
+            break;
+        case au2ft601::ReadMode::nocancel:
+            verdict = st.empty == 0 && st.part == 0
+                          ? "no read ended by itself in " + fixed(seconds, 1) +
+                                " s: the pipe timeout of 0 is in effect (the waiting reads were aborted at the end, as "
+                                "designed)"
+                          : "D3XX ignored the pipe timeout of 0: idle reads still ended after about " + fixed(life, 0) +
+                                " ms; nocancel still avoids reads ended part-filled (one frame per read), not empty ones";
+            break;
+        }
+        say("READ TEST (" + std::string(au2ft601::read_mode_name(d3xx_->read_mode())) + "): " + verdict);
+        if (bytes != 0) say("note: " + std::to_string(bytes) + " bytes arrived while the board was idle");
+        try {
+            const auto st2 = session_->status();
+            say("STATUS after the test: OK (design " + hex(st2.design_version, 8) + ")");
+        } catch (const std::exception& e) {
+            error(std::string("STATUS after the test failed: ") + e.what());
+            return false;
+        }
+        return true;
     }
 
     int serve() {
@@ -787,6 +858,8 @@ private:
                  : t.stall_record() ? " (release 4, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record)"
                  : t.compact_supported() ? " (release 3, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records)"
                  : t.release2() ? " (release 2, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR)" : " (release 1)"));
+            if (d3xx_ && d3xx_->read_mode() != au2ft601::ReadMode::normal)
+                say("  USB " + d3xx_->read_mode_text() + " (DANTAGGER_READ_MODE)");
             if (report.stale_frames != 0 || report.discarded_bytes != 0 || report.attempts > 1)
                 say("  cleared leftovers from an earlier session: " + std::to_string(report.stale_frames) + " frames, " +
                     std::to_string(report.discarded_bytes) + " stray bytes");
@@ -1077,6 +1150,7 @@ private:
             std::to_string(result.events[3]) + ", " + fixed(result.seconds, 2) + " s" +
             (result.by_window ? " (window ended the run)" : "") +
             (result.final_response ? ", FPGA dropped " + std::to_string(result.final_response->stream.dropped) : ""));
+        if (d3xx_) say("  USB " + std::string(au2ft601::read_mode_name(d3xx_->read_mode())) + " mode, " + d3xx_->read_stats().text());
         emit(Json("stream_done").add("pass", result.pass).add("records", result.records).add("frames", result.frames)
                  .raw("events", json_array(result.events)).add("seconds", result.seconds).add("by_window", result.by_window)
                  .add("dropped", result.final_response ? result.final_response->stream.dropped : 0U)
@@ -1132,6 +1206,7 @@ private:
             line += "  ch" + std::to_string(c + 1) + " " + fixed(rates[c], 1) + "/s";
         if (dropped) line += "  (FPGA dropped " + std::to_string(dropped) + " events: rates are lower bounds)";
         say(line);
+        if (d3xx_) say("  USB " + std::string(au2ft601::read_mode_name(d3xx_->read_mode())) + " mode, " + d3xx_->read_stats().text());
         std::string rates_json = "[";
         for (std::size_t c = 0; c < kChannels; ++c) rates_json += (c ? "," : "") + fixed(rates[c], 3);
         rates_json += "]";

@@ -173,9 +173,14 @@ def load_trace(path):
     files = sorted(glob.glob(os.path.join(path, "usbtrace-*.txt"))) if os.path.isdir(path) else [path]
     out = []
     gaps = []
+    notes = []
     for name in files:
         with open(name) as f:
             for line in f:
+                if line.startswith("# read mode") or line.startswith("# note:"):
+                    text = line[2:].strip()
+                    if text not in notes:
+                        notes.append(text)
                 if line.startswith("# last pipelined read with bytes:") and "no-data" in name:
                     try:
                         gaps.append(float(line.split(":", 1)[1].split()[0]))
@@ -189,6 +194,7 @@ def load_trace(path):
                 except (ValueError, IndexError):
                     continue
     out.sort()
+    load_trace.notes = notes
     return out, sorted(set(gaps))
 
 
@@ -206,9 +212,69 @@ def describe(e, t0):
         ("  data " + " ".join(d[i:i + 2] for i in range(0, len(d), 2))) if d else "")
 
 
+def open_probe(e):
+    return e.status == -32 and (e.ep & 0x7F) == 0
+
+
+def median(values):
+    v = sorted(values)
+    return v[len(v) // 2] if v else 0.0
+
+
+def read_endings(ev, w):
+    """How the PC's reads on 0x82 ended: full, ended early with bytes
+    (part-filled: the stall-trigger hypothesis of 2026-12-15), ended early
+    empty; per second over the time data flowed; read sizes; lifetimes."""
+    submitted = {}
+    kinds = Counter()
+    sizes = Counter()
+    life = defaultdict(list)
+    data_seconds = set()
+    for e in ev:
+        if e.ep != 0x82:
+            continue
+        if e.kind == "S":
+            submitted[e.urb] = e
+            sizes[e.length] += 1
+            continue
+        if e.kind not in ("C", "E"):
+            continue
+        s = submitted.pop(e.urb, None)
+        req = s.length if s is not None else None
+        if e.length > 0:
+            data_seconds.add(int(e.t))
+        if e.status == 0 and req is not None and e.length >= req:
+            k = "full"
+        elif e.status == 0:
+            k = "short" if e.length else "empty-ok"
+        elif e.status in CANCELLED:
+            k = "part" if e.length else "empty"
+        else:
+            k = "error"
+        kinds[k] += 1
+        if s is not None and k in ("part", "empty"):
+            life[k].append((e.t - s.t) * 1000.0)
+    if not kinds:
+        return
+    span = len(data_seconds)
+    rate = lambda n: (" (%.1f per second of streaming)" % (n / span)) if span > 0 else ""
+    w("")
+    w("Reads on 0x82 (the PC's IN transfers; streaming = the %d seconds in which data arrived):" % span)
+    w("  ended full: %d; ended early WITH bytes (part-filled): %d%s; ended early empty: %d%s; short ok: %d; "
+      "errors: %d" % (kinds["full"], kinds["part"], rate(kinds["part"]), kinds["empty"], rate(kinds["empty"]),
+                      kinds["short"], kinds["error"]))
+    w("  read sizes asked: %s" % ", ".join("%d B x%d" % (n, c) for n, c in sorted(sizes.items(), key=lambda x: -x[1])[:5]))
+    if life["empty"] or life["part"]:
+        w("  lifetime from submit to early end (median): empty %.1f ms, part-filled %.1f ms" % (
+            median(life["empty"]), median(life["part"])))
+
+
 def read_waiting(ev, start, end):
-    """Reads waiting on 0x82 when the data stopped, and the fraction of the gap
-    (its last second left out: it may hold recovery steps) with at least one."""
+    """Reads waiting on 0x82 when the data stopped; the fraction of the gap
+    (its last second left out: it may hold recovery steps) with at least one;
+    and how long from the gap's start at least one was waiting without a break
+    (the app gives up after a few seconds and is closed later: what matters is
+    whether the PC was asking when the data stopped)."""
     outstanding = {}
     for e in ev:
         if e.t > start:
@@ -223,6 +289,7 @@ def read_waiting(ev, start, end):
     waiting = dict(outstanding)
     asked = 0.0
     t_prev = start
+    first_run = None if waiting else 0.0
     for e in ev:
         if e.t <= start or e.ep != 0x82:
             continue
@@ -235,9 +302,21 @@ def read_waiting(ev, start, end):
             waiting[e.urb] = e
         elif e.kind in ("C", "E"):
             waiting.pop(e.urb, None)
+            # A read ending and its replacement come microseconds apart.
+            if not waiting and first_run is None:
+                nxt = next((x for x in ev if x.t > e.t and x.ep == 0x82 and x.kind == "S"), None)
+                if nxt is None or nxt.t - e.t > 0.01:
+                    first_run = e.t - start
     if waiting and w_end > t_prev:
         asked += w_end - t_prev
-    return outstanding, (asked / (w_end - start) if w_end > start else 0.0)
+    if first_run is None:
+        first_run = end - start
+    return outstanding, (asked / (w_end - start) if w_end > start else 0.0), first_run
+
+
+def kept_asking(first_run, length):
+    """The PC was asking when the data stopped and went on asking."""
+    return first_run >= min(1.0, 0.9 * length)
 
 
 def analyse(events, devices, meta, trace, report, at=None, trace_gaps=()):
@@ -278,21 +357,31 @@ def analyse(events, devices, meta, trace, report, at=None, trace_gaps=()):
         elif e.kind in ("C", "E"):
             p["C"] += 1
             p["status"][e.status] += 1
-            if e.status == 0:
-                p["bytes"] += e.length
+            p["bytes"] += e.length   # a read ended (cancelled) early still delivered its bytes
     for (ep, xfer), p in sorted(per.items()):
         st = ", ".join("%s x%d" % (status_name(s), n) for s, n in p["status"].most_common())
         w("  ep 0x%02x %-4s  submitted %d, completed %d, %.1f MB; endings: %s" % (
             ep, xfer, p["S"], p["C"], p["bytes"] / 1e6, st))
-    errors = [e for e in ev if e.kind in ("C", "E") and e.status in ERRORS]
+    # D3XX probes with control requests at every open that the FT601 answers
+    # with STALL (EPIPE on endpoint 0): normal, also on a healthy board.
+    errors = [e for e in ev if e.kind in ("C", "E") and e.status in ERRORS and not open_probe(e)]
+    probes = [e for e in ev if e.kind in ("C", "E") and open_probe(e)]
+    if probes:
+        w("")
+        w("Control requests refused (EPIPE on endpoint 0) at device opens: %d, at %s. D3XX probes at every open; "
+          "a healthy board shows the same: not an error." % (
+              len(probes), ", ".join(sorted(set(fmt_t(e.t)[:8] for e in probes)))))
     if errors:
         w("")
         w("USB ERRORS (%d):" % len(errors))
         for e in errors[:20]:
             w("  %s  %s" % (fmt_t(e.t), describe(e, e.t)))
 
-    # Data from the FT601: completions on 0x82 with bytes.
-    data_in = [e for e in ev if e.ep == 0x82 and e.kind == "C" and e.status == 0 and e.length > 0]
+    read_endings(ev, w)
+
+    # Data from the FT601: completions on 0x82 with bytes, whatever their
+    # status (D3XX ends most reads early: they end "cancelled" with bytes).
+    data_in = [e for e in ev if e.ep == 0x82 and e.kind == "C" and e.length > 0]
     if not data_in:
         w("")
         w("No data from the FT601 (ep 0x82) in the capture.")
@@ -315,9 +404,9 @@ def analyse(events, devices, meta, trace, report, at=None, trace_gaps=()):
       "gap too; the stall is picked below):")
     for a, b in gaps[:8]:
         end = b.t if b else ev[-1].t
-        _, frac = read_waiting(ev, a.t, end)
-        w("  %s .. %s  %6.1f s, the PC asking %3.0f %% of it%s" % (
-            fmt_t(a.t), fmt_t(end), end - a.t, 100 * frac, "" if b else " (to the end of the capture)"))
+        _, frac, run = read_waiting(ev, a.t, end)
+        w("  %s .. %s  %6.1f s, the PC asking %3.0f %% of it, from its start for %.1f s%s" % (
+            fmt_t(a.t), fmt_t(end), end - a.t, 100 * frac, run, "" if b else " (to the end of the capture)"))
 
     # Which gap is the stall: --at, else the Dantagger trace's no-data file
     # (written only while streaming reads run), else the longest.
@@ -333,7 +422,9 @@ def analyse(events, devices, meta, trace, report, at=None, trace_gaps=()):
         if chosen:
             break
     if chosen is None:
-        asking = [g for g in gaps if read_waiting(ev, g[0].t, g[1].t if g[1] else ev[-1].t)[1] >= 0.9]
+        asking = [g for g in gaps
+                  if kept_asking(read_waiting(ev, g[0].t, g[1].t if g[1] else ev[-1].t)[2],
+                                 (g[1].t if g[1] else ev[-1].t) - g[0].t)]
         if asking:
             chosen = asking[0]
             why = "the longest gap in which the PC kept asking for data"
@@ -345,7 +436,7 @@ def analyse(events, devices, meta, trace, report, at=None, trace_gaps=()):
     start, end = a.t, (b.t if b else ev[-1].t)
     w("")
     w("THE STALL: from %s (the last data from the FT601) for %.1f s; %s" % (fmt_t(start), end - start, why))
-    outstanding, asked_fraction = read_waiting(ev, start, end)
+    outstanding, asked_fraction, first_run = read_waiting(ev, start, end)
     w_end = end - 1.0 if end - start > 2.0 else end
     during = [e for e in ev if start < e.t < end]
     in_sub = [e for e in during if e.ep == 0x82 and e.kind == "S"]
@@ -353,8 +444,8 @@ def analyse(events, devices, meta, trace, report, at=None, trace_gaps=()):
     out_done = Counter(e.status for e in during if e.ep == 0x02 and e.kind in ("C", "E"))
     other = Counter((e.ep, e.xfer, e.kind) for e in during if e.ep not in (0x82, 0x02))
     w("  reads the PC had waiting on 0x82 when the data stopped: %d" % len(outstanding))
-    w("  the PC had at least one read waiting for %.0f %% of the gap%s" % (
-        100 * asked_fraction, " (its last second left out)" if w_end < end else ""))
+    w("  the PC had at least one read waiting for %.0f %% of the gap%s, without a break from its start for %.1f s" % (
+        100 * asked_fraction, " (its last second left out)" if w_end < end else "", first_run))
     w("  during the gap: %d reads submitted on 0x82; reads ended: %s" % (
         len(in_sub), ", ".join("%s len %d x%d" % (status_name(s), l, n) for (s, l), n in in_done.most_common(6))
         or "none"))
@@ -374,7 +465,7 @@ def analyse(events, devices, meta, trace, report, at=None, trace_gaps=()):
     # Interpretation.
     w("")
     w("WHAT IT SAYS:")
-    gap_errors = [e for e in during if e.kind in ("C", "E") and e.status in ERRORS]
+    gap_errors = [e for e in during if e.kind in ("C", "E") and e.status in ERRORS and not open_probe(e)]
     if gap_errors:
         kinds = Counter(e.status for e in gap_errors)
         w("  USB errors during the gap: %s. %s" % (
@@ -382,13 +473,14 @@ def analyse(events, devices, meta, trace, report, at=None, trace_gaps=()):
             "An endpoint halt (EPIPE) means the FT601 itself refused the endpoint."
             if -32 in kinds else "Protocol/CRC errors point at the USB link (cable, port, hub) or a device "
             "that stopped answering at the USB level."))
-    if asked_fraction >= 0.9:
+    if kept_asking(first_run, end - start):
         cancelled = sum(n for (s, l), n in in_done.items() if s in CANCELLED)
         w("  The PC kept asking for data: %d read(s) waiting when the data stopped, %d more submitted during the "
-          "gap, at least one waiting %.0f %% of the time%s. The FT601 answered none of them with data, so "
-          "the PC side was not what stopped. "
+          "gap, at least one waiting without a break for the first %.1f s (%.0f %% of the gap: the app gives up "
+          "after a few seconds)%s. The FT601 answered none of them with data, so the PC side was not what "
+          "stopped. "
           "The stuck part is the FT601 (or the FPGA not giving it data: the FPGA's stall record says which)." % (
-              len(outstanding), len(in_sub), 100 * asked_fraction,
+              len(outstanding), len(in_sub), first_run, 100 * asked_fraction,
               (", %d ended by the PC (FTDI's library ends idle reads every ~100 ms)" % cancelled) if cancelled else ""))
     elif asked_fraction <= 0.1:
         w("  The PC stopped asking for data: it had no read waiting on 0x82 for %.0f %% of the gap. The host "
@@ -449,6 +541,10 @@ def main():
             at = float(args.at)
     report = ["usb_capture_summary: %s (%d capture file(s) read%s)" % (
         d, len(files), ", %d older one(s) skipped: --max-mb to read more" % skipped if skipped else "")]
+    notes = getattr(load_trace, "notes", []) if args.trace else []
+    if notes:
+        report.append("Dantagger trace: read mode and read statistics per streaming session (last 12):")
+        report.extend("  " + n for n in notes[-12:])
     analyse(events, load_devices(d), meta, trace, report, at, trace_gaps)
     text = "\n".join(report) + "\n"
     sys.stdout.write(text)

@@ -9,6 +9,7 @@
 #include "tdcctl/stall_probe.hpp"
 #include "tdcctl/tdc_protocol.hpp"
 #include "tdcctl/tdc_session.hpp"
+#include "read_mode.hpp"
 #include "usb_trace.hpp"
 
 #include <algorithm>
@@ -1366,7 +1367,7 @@ public:
         // Step 1 is the first listen after the opening.
         const bool stalled = clears_at_ == 0 || remedies_done < clears_at_ - 1;
         if (stalled && !healthy) return 0;
-        if (healthy) return 0;   // an idle healthy board sends nothing unasked
+        if (healthy || silent) return 0;   // nothing queued in the FPGA: no bytes unasked
         first = "a5 5a";
         return 4096;
     }
@@ -1393,6 +1394,7 @@ public:
     std::vector<std::string> calls;
     bool open_fails{false};
     bool healthy{false};
+    bool silent{false};   // recovered, but the FPGA has nothing to send (lab PC 2026-12-15)
     bool is_open{false};
     std::string fail_remedy;
 
@@ -1418,9 +1420,9 @@ void test_stall_probe() {
         }
         check(applied == std::vector<std::string>(ladder.begin(), ladder.begin() + (clears_at - 1)),
               "stall probe: remedies in order, none after the one that worked (step " + std::to_string(clears_at) + ")");
-        // Nothing is sent to the FPGA (STATUS) in a stall probe that recovers by listening.
-        check(std::count(link.calls.begin(), link.calls.end(), "status") == 0,
-              "stall probe: no STATUS sent while probing (step " + std::to_string(clears_at) + ")");
+        // STATUS is asked after every silent step, not after the step that brought data.
+        check(std::count(link.calls.begin(), link.calls.end(), "status") == clears_at - 1,
+              "stall probe: STATUS after each silent step only (step " + std::to_string(clears_at) + ")");
         check(link.calls.size() >= 2 && link.calls[0] == "open" && link.calls[1] == "listen",
               "stall probe: the first thing after opening is listening");
     }
@@ -1429,8 +1431,19 @@ void test_stall_probe() {
         const auto r = run_stall_probe(link, ProbeOptions{}, nullptr);
         check(r.recovered_step == 0 && r.verdict == stall_probe_meaning(0), "stall probe: not recovered by any step");
         check(std::count(link.calls.begin(), link.calls.end(), "reset_usb") == 1 &&
-                  std::count(link.calls.begin(), link.calls.end(), "status") == 1,
-              "stall probe: after RESET_USB with nothing heard, it asks STATUS once");
+                  std::count(link.calls.begin(), link.calls.end(), "status") == 5,
+              "stall probe: STATUS asked after each of the 5 silent steps");
+    }
+    for (int clears_at = 1; clears_at <= 5; ++clears_at) {
+        // Recovered but silent (the 2026-12-15 case at step 2): STATUS decides.
+        FakeProbeLink link(clears_at);
+        link.silent = true;
+        const auto r = run_stall_probe(link, ProbeOptions{}, nullptr);
+        check(r.recovered_step == clears_at,
+              "stall probe: a silent recovery at step " + std::to_string(clears_at) + " is found by STATUS (got " +
+                  std::to_string(r.recovered_step) + ")");
+        check(std::count(link.calls.begin(), link.calls.end(), "status") == clears_at,
+              "stall probe: STATUS asked once per step up to the silent recovery");
     }
     {
         FakeProbeLink link(5);
@@ -1510,7 +1523,68 @@ void test_usb_trace() {
     trace.record_at(t0 + 4000000000LL, T::kComplete, 19, 0, 4096, 1);
     check(trace.files().size() == 2, "trace: a new gap after data writes a new file");
     check(!trace.dump("close").empty() && trace.files().size() == 3, "trace: dump on request");
+    // Polled reads (nocancel) do not complete while nothing arrives: a read()
+    // that gave up waiting (W) counts as "no data" for the gap file.
+    trace.record_at(t0 + 5000000000LL, T::kComplete, 0, 4096, 4096, 0);
+    trace.record_at(t0 + 5500000000LL, T::kWait, 0, 0, 100, 0);
+    check(trace.files().size() == 3, "trace: a wait 0.5 s after data writes no file");
+    trace.add_note("nocancel mode, reads: 10 full");
+    trace.record_at(t0 + 6000000000LL, T::kWait, 0, 0, 100, 0);
+    check(trace.files().size() == 4, "trace: a wait 1 s after data writes the gap file (polled reads)");
+    {
+        std::ifstream in4(trace.files()[3]);
+        std::string text4((std::istreambuf_iterator<char>(in4)), std::istreambuf_iterator<char>());
+        check(text4.find("# note: nocancel mode, reads: 10 full") != std::string::npos &&
+                  text4.find(" W 0 ") != std::string::npos,
+              "trace: notes and wait events are written");
+    }
     fs::remove_all(dir);
+}
+
+void test_read_mode() {
+    std::printf("read modes (DANTAGGER_READ_MODE)\n");
+    using namespace au2ft601;
+    check(parse_read_mode(nullptr) == ReadMode::normal && parse_read_mode("") == ReadMode::normal &&
+              parse_read_mode("default") == ReadMode::normal && parse_read_mode("stress") == ReadMode::stress &&
+              parse_read_mode("nocancel") == ReadMode::nocancel,
+          "read mode: names parsed");
+    bool threw = false;
+    try {
+        (void)parse_read_mode("fast");
+    } catch (const std::invalid_argument& e) {
+        threw = std::string(e.what()).find("default, stress or nocancel") != std::string::npos;
+    }
+    check(threw, "read mode: an unknown name is refused, naming the accepted ones");
+    const std::size_t ask = 64 * 4096;
+    const auto d = plan_reads(ReadMode::normal, ask, 8, 64, 4096);
+    check(d.read_bytes == ask && d.depth == 8 && d.pipe_timeout_ms == -1 && !d.poll && d.stagger_us == 0 &&
+              d.min_urb_count == 0,
+          "read mode default: exactly the session's request, no pipe timeout change");
+    check(plan_reads(ReadMode::normal, ask, 8, 4, 4096).depth == 4, "read mode default: depth capped at the URB count");
+    const auto st = plan_reads(ReadMode::stress, ask, 8, 64, 4096);
+    check(st.read_bytes == ask && st.depth == 64 && st.pipe_timeout_ms == 10 && !st.poll && st.stagger_us == 1562 &&
+              st.min_urb_count == 64,
+          "read mode stress: 64 x 256 KiB, 10 ms, submitted 1.56 ms apart");
+    const auto nc = plan_reads(ReadMode::nocancel, ask, 8, 64, 4096);
+    check(nc.read_bytes == 4096 && nc.depth == 64 && nc.pipe_timeout_ms == 0 && nc.poll && nc.stagger_us == 0 &&
+              nc.min_urb_count == 64,
+          "read mode nocancel: 64 one-frame reads, no pipe timeout, polled");
+    check(describe_read_mode(ReadMode::stress, 64, ask, 8, 4096).find("64 x 256 KiB") != std::string::npos &&
+              describe_read_mode(ReadMode::nocancel, 64, ask, 8, 4096).find("64 x 4 KiB") != std::string::npos &&
+              describe_read_mode(ReadMode::normal, 8, ask, 8, 4096).find("up to 8 x 256 KiB") != std::string::npos,
+          "read mode: descriptions name the reads");
+    ReadStats rs;
+    rs.add(true, false, 4096, 4096, 3.0, 10.0);         // full
+    rs.add(true, false, 1024, 4096, 100.0, 10.5);       // ended part-filled (FT_OK, short)
+    rs.add(false, true, 2048, 4096, 101.0, 11.0);       // ended part-filled (FT_TIMEOUT with bytes)
+    rs.add(false, true, 0, 4096, 99.0, 11.5);           // ended empty
+    rs.add(false, true, 0, 4096, 102.0, 12.0);          // ended empty
+    rs.add(false, false, 0, 4096, 1.0, 12.0);           // error
+    check(rs.full == 1 && rs.part == 2 && rs.empty == 2 && rs.errors == 1 && rs.bytes == 4096 + 1024 + 2048,
+          "read stats: full, part-filled, empty and errors counted");
+    check(rs.text().find("2 ended part-filled (1.0/s)") != std::string::npos &&
+              rs.text().find("empty reads lived 102.0 ms (median)") != std::string::npos,
+          "read stats: rates per second and median lifetimes (got '" + rs.text() + "')");
 }
 
 int main() {
@@ -1530,6 +1604,7 @@ int main() {
     test_gauss_fit();
     test_stall_probe();
     test_usb_trace();
+    test_read_mode();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

@@ -37,6 +37,8 @@ public:
     static constexpr char kWrite = 'w';       // FT_WritePipeEx (commands to the FPGA)
     static constexpr char kAbort = 'A';       // FT_AbortPipe
     static constexpr char kFlush = 'F';       // FT_FlushPipe
+    static constexpr char kWait = 'W';        // a pipelined read() gave up waiting (requested = its timeout, ms)
+    static constexpr char kPipeTimeout = 'T'; // FT_SetPipeTimeout(0x82) (requested = ms)
 
     // `dir` is created when the first file is written.
     UsbTrace(std::string dir, StatusNamer namer, std::size_t capacity = 20000, std::int64_t gap_ns = 1000000000);
@@ -47,8 +49,14 @@ public:
     // Lines written at the top of every file (serial, USB speed, URB settings).
     void set_context(const std::string& text);
 
-    // Records one event now (wall clock).  A completion with no bytes, 1 s or
-    // more after the last one with bytes, writes the gap file (once per gap).
+    // A line written at the top of every later file (the last 50 are kept):
+    // read mode and read statistics of each pipelined session.
+    void add_note(const std::string& text);
+
+    // Records one event now (wall clock).  A completion with no bytes, or a
+    // read() that gave up waiting (kWait: polled reads, which do not complete
+    // while nothing arrives), 1 s or more after the last completion with
+    // bytes, writes the gap file (once per gap).
     void record(char kind, std::uint32_t status, std::uint32_t bytes, std::uint32_t requested, std::uint32_t slot);
     // The same at a given time (tests).
     void record_at(std::int64_t real_ns, char kind, std::uint32_t status, std::uint32_t bytes,
@@ -84,6 +92,7 @@ private:
     std::size_t next_{0};
     std::size_t count_{0};
     std::string context_;
+    std::vector<std::string> notes_;
     std::int64_t last_data_ns_{0};
     bool gap_dumped_{false};
     unsigned serial_{0};

@@ -179,6 +179,19 @@ def main():
         sys.exit("run it with sudo (usbmon needs root): sudo python3 %s --out %s" % (sys.argv[0], args.out))
 
     os.makedirs(out_dir, exist_ok=True)
+    # The folder and its trace/ subfolder belong to the user who ran sudo from
+    # the start, so the app (run as that user) can write its USB trace there
+    # (DANTAGGER_USB_TRACE=OUT/trace; lab PC 2026-12-15: a root-owned folder
+    # lost the trace's stall dump).
+    trace_dir = os.path.join(out_dir, "trace")
+    os.makedirs(trace_dir, exist_ok=True)
+    owner_uid, owner_gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if owner_uid and owner_gid:
+        for path in (out_dir, trace_dir):
+            try:
+                os.chown(path, int(owner_uid), int(owner_gid))
+            except OSError:
+                pass
     log = Log(os.path.join(out_dir, "capture.log"))
     free = shutil.disk_usage(out_dir).free
     need = args.files * args.file_mb * 1000000
@@ -211,6 +224,7 @@ def main():
         json.dump(meta, f, indent=1)
     log("capturing FT601 %s: bus %d, device %d, %s Mb/s; method %s; ring of %d x %d MB in %s" %
         (dev["serial"], dev["bus"], dev["dev"], dev["speed"], method, args.files, args.file_mb, out_dir))
+    log("app trace folder (writable by you): DANTAGGER_USB_TRACE=%s" % trace_dir)
     log("stream as usual; after the stall: close the app, run tdcctl stall-probe, then press Ctrl-C here")
 
     stop = threading.Event()

@@ -32,7 +32,8 @@ std::string format_time(std::int64_t ns) {
 const char* kLegend =
     "# kinds: O open, X close, B pipelined reads begin (req = read size, slot = depth), E end,\n"
     "#        S FT_ReadPipeAsync submitted, C pipelined read completed (FT_GetOverlappedResult),\n"
-    "#        r FT_ReadPipeEx, w FT_WritePipeEx (commands), A FT_AbortPipe(0x82), F FT_FlushPipe(0x82)\n"
+    "#        r FT_ReadPipeEx, w FT_WritePipeEx (commands), A FT_AbortPipe(0x82), F FT_FlushPipe(0x82),\n"
+    "#        W a pipelined read gave up waiting (req = its timeout ms), T FT_SetPipeTimeout(0x82) (req = ms)\n"
     "# columns: epoch_seconds local_time kind slot status bytes requested\n";
 
 }  // namespace
@@ -53,6 +54,12 @@ void UsbTrace::set_context(const std::string& text) {
     context_ = text;
 }
 
+void UsbTrace::add_note(const std::string& text) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    notes_.push_back(text);
+    if (notes_.size() > 50) notes_.erase(notes_.begin());
+}
+
 void UsbTrace::record(char kind, std::uint32_t status, std::uint32_t bytes, std::uint32_t requested,
                       std::uint32_t slot) {
     record_at(now_real_ns(), kind, status, bytes, requested, slot);
@@ -64,8 +71,8 @@ void UsbTrace::record_at(std::int64_t real_ns, char kind, std::uint32_t status, 
     ring_[next_] = Event{real_ns, status, bytes, requested, slot, kind};
     next_ = (next_ + 1) % capacity_;
     if (count_ < capacity_) ++count_;
-    if (kind != kComplete) return;
-    if (bytes != 0) {
+    if (kind != kComplete && kind != kWait) return;
+    if (kind == kComplete && bytes != 0) {
         last_data_ns_ = real_ns;
         gap_dumped_ = false;
     } else if (last_data_ns_ != 0 && !gap_dumped_ && real_ns - last_data_ns_ >= gap_ns_) {
@@ -113,6 +120,7 @@ std::string UsbTrace::dump_locked(const std::string& reason, std::int64_t now_ns
         if (end == std::string::npos) break;
         at = end + 1;
     }
+    for (const auto& note : notes_) std::fprintf(out, "# note: %s\n", note.c_str());
     std::fprintf(out, "# events held: %zu (of at most %zu)\n%s", count_, capacity_, kLegend);
     const std::size_t first = (next_ + capacity_ - count_) % capacity_;
     for (std::size_t i = 0; i < count_; ++i) {

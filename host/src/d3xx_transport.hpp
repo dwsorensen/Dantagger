@@ -2,6 +2,7 @@
 
 #include "au2ft601/ft601_config.hpp"
 #include "au2ft601/transport.hpp"
+#include "read_mode.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -75,11 +76,25 @@ public:
     // The transfer trace (DANTAGGER_USB_TRACE), or nullptr.
     UsbTrace* trace() const { return trace_.get(); }
 
+    // Streaming read mode (DANTAGGER_READ_MODE, read at open; read_mode.hpp).
+    ReadMode read_mode() const { return mode_; }
+    // One line describing it with the effective URB count (after open).
+    std::string read_mode_text() const;
+    // How the reads of the last (or current) pipelined session ended.
+    const ReadStats& read_stats() const { return stats_; }
+    // The result of the last FT_SetPipeTimeout(0x82) ("" if never called).
+    const std::string& pipe_timeout_note() const { return pipe_timeout_note_; }
+
 private:
     struct Pipeline;
     IoResult read_pipelined(std::uint8_t* destination, std::size_t capacity, std::uint32_t timeout_ms);
 
+    void set_in_pipe_timeout(int ms);
+
     D3xxTransportOptions options_;
+    ReadMode mode_{ReadMode::normal};
+    ReadStats stats_;
+    std::string pipe_timeout_note_;
     std::unique_ptr<Pipeline> pipeline_;
     std::shared_ptr<UsbTrace> trace_;
     std::vector<std::uint8_t> stash_;  // reaped when pipelining failed to start

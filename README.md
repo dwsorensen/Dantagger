@@ -247,6 +247,23 @@ lab PC):
   `DANTAGGER_NO_AUTO_USB_RESET=1` stops the open-time RESET_USB, so a
   reconnect cannot clear a freeze before the probe.
 
+**Read-mode test (0.3.2, `docs/READ_MODE_TEST.md`).** The first diagnosis
+(2026-12-15) found the FT601's IN read session stuck, cleared by
+FT_AbortPipe. D3XX had ended a part-filled read about 33 times a second.
+`DANTAGGER_READ_MODE` changes only how streaming reads are made, to test
+whether those endings are the trigger:
+
+- `default`: as before;
+- `stress`: 64 x 256 KiB reads started 1.6 ms apart, pipe timeout 10 ms,
+  so many more end part-filled;
+- `nocancel`: 64 reads of one 4096-byte frame, no pipe timeout, polled, so
+  none ends part-filled.
+
+`tdcctl read-test [S]` shows, with the board idle, how D3XX ends the reads
+in the current mode (does it honour the pipe timeout?). `tdcctl count` and
+`stream` print the read statistics, and the app's `USB:` log line names the
+mode.
+
 `python3 tools/usb_capture_summary.py DIR --trace DIR/trace [--at HH:MM:SS]`
 turns the capture into a report:
 
@@ -255,7 +272,9 @@ turns the capture into a report:
 - for the stall: the reads the PC had waiting and how much of the gap it
   kept asking, the commands accepted, USB errors, device-number changes, the
   transfers around its start, and the trace lines;
-- a plain reading of all this.
+- a plain reading of all this;
+- how the PC's reads ended (full, early with bytes, early empty, per second
+  of streaming) and how long they lived.
 
 ## The FT601's FIFO clock (release 6)
 

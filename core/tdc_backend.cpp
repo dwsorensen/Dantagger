@@ -410,9 +410,12 @@ void TdcBackend::open_d3xx() {
         const std::string& info = d3xx_->session_info();
         std::smatch m;
         std::string effect = "USB buffering unknown";
+        // Streaming uses Dantagger's own overlapped reads (the read mode); the
+        // URB settings are FTDI's queue for the synchronous reads in between.
         if (std::regex_search(info, m, std::regex(R"(URB buffer (\d+) B, URB count (\d+), URB buffer count (\d+))")))
-            effect = m[2].str() + " x " + std::to_string(std::stoi(m[1].str()) / 1024) + " KiB in flight, " + m[3].str() +
-                     " x " + std::to_string(std::stoi(m[1].str()) / 1024) + " KiB library queue";
+            effect = d3xx_->read_mode_text() + "; synchronous reads: " + m[2].str() + " x " +
+                     std::to_string(std::stoi(m[1].str()) / 1024) + " KiB URBs, " + m[3].str() + " x " +
+                     std::to_string(std::stoi(m[1].str()) / 1024) + " KiB library queue";
         usb_note_ = usb_note_.empty() ? effect : effect + " (" + usb_note_ + ")";
     }
     const auto speed = au2ft601::d3xx::usb_speed_for_serial(serial_);
