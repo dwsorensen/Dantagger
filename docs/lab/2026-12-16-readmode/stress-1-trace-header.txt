@@ -1,0 +1,22 @@
+# Dantagger USB transfer trace (DANTAGGER_USB_TRACE)
+# reason: close
+# written: 1797439123.481422 2026-12-16 09:38:43.481422
+# last pipelined read with bytes: 1797439123.419296 2026-12-16 09:38:43.419296
+# serial: 000000000001
+# description: FTDI SuperSpeed-FIFO Bridge
+# USB speed: 5000 Mb/s
+# FIFOClock: 50 MHz
+# optional features: 0x3c2
+# configuration sha256: af09c50028c3a5a632bf93476741725f40949b12305ee95861ed7568a78d0587
+# transfer params (FIFO 0 IN): URB buffer 4096 B, URB count 64, URB buffer count 4096, non-thread-safe 0, stop-on-underrun 0
+# read API: FT_ReadPipeEx(FIFO index 0); endpoints 0x82 IN / 0x02 OUT present
+# read mode stress: up to 64 x 256 KiB streaming reads, submitted 1562 us apart, pipe timeout 10 ms (stall trigger test: many reads ended part-filled)
+# USB bus-device: 2-23
+# process: 496968
+# note: stress mode, reads: 0 full, 542839 ended part-filled (276.7/s), 997613 ended empty (508.5/s), 0 errors, 0 reaped after an abort at the end; 7811.1 MB; empty reads lived 81.5 ms (median), part-filled 81.5 ms (median)
+# events held: 20000 (of at most 20000)
+# kinds: O open, X close, B pipelined reads begin (req = read size, slot = depth), E end,
+#        S FT_ReadPipeAsync submitted, C pipelined read completed (FT_GetOverlappedResult),
+#        r FT_ReadPipeEx, w FT_WritePipeEx (commands), A FT_AbortPipe(0x82), F FT_FlushPipe(0x82),
+#        W a pipelined read gave up waiting (req = its timeout ms), T FT_SetPipeTimeout(0x82) (req = ms)
+# columns: epoch_seconds local_time kind slot status bytes requested

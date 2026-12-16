@@ -1,6 +1,6 @@
 # Dantagger (library): agent instructions and project record
 
-Last updated: 2026-12-15
+Last updated: 2026-12-16
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
@@ -27,6 +27,23 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## User instructions
 
+- 2026-12-16 (lab PC): **the user overrode `docs/READ_MODE_TEST.md`**: "I
+  just want to try running it in stress and nocancel mode and see visually if
+  there's a difference. We don't need 6GB logs." So no usbmon capture and no
+  30 / 60 min schedule; kept: `read-test`, `DANTAGGER_NO_AUTO_USB_RESET=1`,
+  the app trace, the probe on each freeze, status before/after. Found:
+  **nocancel hangs in `begin_pipelined_reads`** (`FT_ReadPipeAsync` blocked
+  in D3XX's `acquire_pipe_slot`: fewer D3XX slots than 64 reads, none freed
+  with timeout 0 on an idle board), so it needs a fix before its run; D3XX
+  ignored stress's 10 ms timeout (~81 ms). **Stress run 1: no stall in ~33
+  min** at the 12-15 rate (3.98 MB/s) with 8.4x the part-filled endings
+  (276.7/s) and 11x the empty ones: **read endings are not the trigger.**
+  Lead: stress's deep queue (64 x 256 KiB) may prevent the stall (queue
+  running dry?). A longer stress run was under way when this was pushed.
+  Notes and files:
+  **`docs/lab/2026-12-16-readmode/`**; the 12-15 diagnosis report:
+  `docs/lab/2026-12-15-stall-diagnosis/`. The user will continue (push,
+  debug) on another computer.
 - 2026-12-15 (TDC_Firmware): after the lab PC diagnosis (stall = the FT601's
   IN read session stuck, cleared by FT_AbortPipe), "update dantagger to just
   do the stress test and the no-cancel run to see if that is it. I don't

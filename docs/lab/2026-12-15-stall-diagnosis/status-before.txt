@@ -1,0 +1,24 @@
+Connected to FT601 000000000001 (USB 5000 Mb/s, FT601 FIFO clock 50 MHz); TDC firmware 0x54440006 (release 6: release 5 with the FT601 bus at 50 MHz, LCLKIN up to 250 MHz, SDR/DDR, compact records, link-stall record, RESET_USB)
+STATUS: OK
+  comparator ch1: threshold 0.5000 V (code 15739), hysteresis 192 ohm (wiper 6)
+  comparator ch2: threshold 0.5000 V (code 15739), hysteresis 192 ohm (wiper 6)
+  comparator ch3: threshold -0.1004 V (code 0), hysteresis 75 ohm (wiper 0)
+  comparator ch4: threshold -0.1004 V (code 0), hysteresis 75 ohm (wiper 0)
+  LED1: off   LED2: off
+  devices: DAC OK, MCP23S08 OK, U3 OK, U8 OK, AW2013 OK, TMP117 OK
+  temperature: 36.914 C (TMP117 ID 0x0117, polls 9993 ok / 0 failed)
+  GPX2: configured, readback verified, measuring; PARITY pin 1 (readback parity 0, DIFFERS); INTERRUPT low
+    written:  3F 0F 35 48 E8 01 C0 53 A1 13 00 0A CC CC F1 7D 00
+    readback: 3F 0F 35 48 E8 01 C0 53 A1 13 00 0A CC CC F1 7D 00
+    STOP pins F hits F, LVDS out on, ref index 24 bits, stop 18 bits, divisions 125000, DDR, test pattern off
+  LVDS: LCLKIN off (high impedance) (divider 0: 250.00 MHz), bit phase 0, sampling phase 31 (554 ps); MMCM locked, IDELAYCTRL ready; frames 24+18 bits DDR (1 samples per bit)
+    last link test (1250000 cycles):  frames / good / bad / structure / SDO ones / FRAME ones
+      ch1: 119048 / 119048 / 0 / 0 / 2500000 / 952384
+      ch2: 119048 / 119048 / 0 / 0 / 2500000 / 952384
+      ch3: 119048 / 119048 / 0 / 0 / 2500000 / 952384
+      ch4: 119048 / 119048 / 0 / 0 / 2500000 / 952384
+      LCLKOUT ones per sample slot: 27919 65535 27764 65535 27949 65535 28152 65535
+  run: stopped, records 103901786 in 775639 frames, events 84416156, dropped 0, FIFO max 188
+  faults: USB link was lost since the FPGA reset
+  link stalls: the FPGA recorded 6 USB link stalls since it was configured (a frame waited 0.5 s or more while the FT601 refused data). The last lasted 30.2 s and never ended: it lasted until the USB link went down (cable unplugged, or a USB reset by RESET_USB) or the FPGA was reset; a DATA frame was waiting, none of it sent yet; during a run, 251471 DATA frames into it; the PC sent data during it (the FPGA reads commands during a stall). Longest earlier wait for the FT601 that ended by itself: 2.36e-06 s before the last stall, 2.36e-06 s now
+  link recovery: RESET_USB was requested 10 times since the FPGA was configured
