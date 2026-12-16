@@ -38,8 +38,12 @@ record; for app work read Dantagger-App's AGENTS.md.
   ignored stress's 10 ms timeout (~81 ms). **Stress run 1: no stall in ~33
   min** at the 12-15 rate (3.98 MB/s) with 8.4x the part-filled endings
   (276.7/s) and 11x the empty ones: **read endings are not the trigger.**
-  Lead: stress's deep queue (64 x 256 KiB) may prevent the stall (queue
-  running dry?). A longer stress run was under way when this was pushed.
+  **Stress run 2 froze at 1065.3 s** (as default does) with 63-64 of 64
+  reads waiting, so queue depth is not it either: **the PC's read pattern is
+  not the trigger.** The probe recovered at step 2 (FT_AbortPipe; a fresh
+  reopen at step 1 did not). First FPGA near-miss on record: an 8.03 ms
+  self-ending wait for the FT601 during run 2 (2.36 µs before). Report:
+  `docs/lab/2026-12-16-readmode/STRESS-2-REPORT.md`.
   Notes and files:
   **`docs/lab/2026-12-16-readmode/`**; the 12-15 diagnosis report:
   `docs/lab/2026-12-15-stall-diagnosis/`. The user will continue (push,

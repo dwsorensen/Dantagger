@@ -27,13 +27,21 @@ Working copies on the lab PC: `~/readmode/` (the app trace goes to
    part-filled endings in all where default mode stalled after ~20 000-40 000.
    **So the hypothesis is refuted: read endings (part-filled or empty) are
    not the trigger.**
-5. **New lead:** stress also queues 64 x 256 KiB reads (16 MiB waiting)
-   against default's 8 x 256 KiB (2 MiB), and it did not stall. The stall may
-   need the PC's queue of reads to run dry (or nearly) while the FPGA has data;
-   a deep queue would prevent it. Untested: a default-mode control run today
-   (same signals) and a deep queue without staggering would separate depth
-   from staggering. If it holds, a deeper default queue is a cheap fix.
-6. Stress run 2 (longer): **in progress** (app started 09:40:08, stress mode confirmed), results to follow.
+5. ~~New lead: the deep queue (64 reads) prevents the stall~~. **Refuted by
+   run 2** (item 6): the queue was full when it froze.
+6. **Stress run 2 (09:40-09:58): froze at 1065.3 s** (09:57:58.526), about
+   when default mode freezes. Report: **`STRESS-2-REPORT.md`**. Key facts:
+   - 278.0 part-filled/s, 506.9 empty/s (same dose as run 1);
+   - **63-64 of 64 reads were waiting when the data stopped**, and the PC kept
+     asking (785 empty FT_TIMEOUT reads in 2 s, all resubmitted);
+   - **probe recovered at step 2 (FT_AbortPipe)**; step 1 (fresh process,
+     new reads) got nothing and STATUS was unanswered. So the stuck state
+     survives a reopen and an IN-pipe abort clears it;
+   - stall 12, 929 s (last data to the probe's abort); 48 850 events dropped;
+   - **first near-miss on record:** the FPGA's longest self-ending wait for the
+     FT601 went from 2.36 µs (still so after run 1) to **8.03 ms** during run 2.
+
+   **Conclusion: the PC's read pattern (endings, depth) is not the trigger.**
 7. FPGA stall count: 7 after the 12-15 diagnosis, 11 at the start today (4
    more stalls overnight, ended by app reconnects' automatic RESET_USB).
 
