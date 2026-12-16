@@ -40,6 +40,7 @@ public:
     static constexpr char kFlush = 'F';       // FT_FlushPipe
     static constexpr char kWait = 'W';        // a pipelined read() gave up waiting (requested = its timeout, ms)
     static constexpr char kPipeTimeout = 'T'; // FT_SetPipeTimeout(0x82) (requested = ms)
+    static constexpr char kAsk = 'Q';         // nocancel teardown asked the board for frames (requested = reads waiting, bytes = frames asked)
 
     // `dir` is created when the first file is written.
     UsbTrace(std::string dir, StatusNamer namer, std::size_t capacity = 20000, std::int64_t gap_ns = 1000000000);

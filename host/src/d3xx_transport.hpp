@@ -55,6 +55,7 @@ public:
     // throws DeviceError instead if it cannot prime the four reads.
     unsigned begin_pipelined_reads(std::size_t read_bytes, unsigned depth) override;
     std::vector<std::uint8_t> end_pipelined_reads() override;
+    std::vector<std::uint8_t> finish_pipelined_reads(const std::function<unsigned(unsigned)>& ask) override;
 
     // Multi-line description of the opened session for evidence logs.
     const std::string& session_info() const { return session_info_; }
@@ -86,12 +87,14 @@ private:
     IoResult read_pipelined(std::uint8_t* destination, std::size_t capacity, std::uint32_t timeout_ms);
 
     bool set_in_pipe_timeout(int ms);
+    std::vector<std::uint8_t> end_reads(const std::function<unsigned(unsigned)>* ask);
 
     D3xxTransportOptions options_;
     ReadMode mode_{ReadMode::normal};
     ReadStats stats_;
     std::string pipe_timeout_note_;
     std::unique_ptr<Pipeline> pipeline_;
+    std::vector<std::unique_ptr<Pipeline>> abandoned_;  // nocancel reads that never ended after FT_AbortPipe
     std::shared_ptr<UsbTrace> trace_;
     std::vector<std::uint8_t> stash_;  // reaped when pipelining failed to start
     unsigned in_urb_count_{0};         // effective IN URB count after open

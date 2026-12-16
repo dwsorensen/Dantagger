@@ -218,6 +218,37 @@ void test_records() {
     check(threw, "a run must start with a START marker");
 }
 
+// A transport that ends its pipelined reads like D3XX in nocancel mode: the
+// reads still waiting at the teardown are filled by frames the session asks
+// for (STATUS replies), which come back with the leftover bytes.
+class NocancelTeardown final : public au2ft601::Transport {
+public:
+    explicit NocancelTeardown(FakeFpga& fpga) : fpga_(fpga) {}
+    std::vector<au2ft601::DeviceInfo> list() override { return fpga_.list(); }
+    void open_by_serial(const std::string& serial) override { fpga_.open_by_serial(serial); }
+    void close() noexcept override { fpga_.close(); }
+    au2ft601::IoResult read(std::uint8_t* d, std::size_t n, std::uint32_t t) override { return fpga_.read(d, n, t); }
+    au2ft601::IoResult write(const std::uint8_t* d, std::size_t n, std::uint32_t t) override {
+        return fpga_.write(d, n, t);
+    }
+    unsigned begin_pipelined_reads(std::size_t, unsigned) override { return 4; }
+    std::vector<std::uint8_t> end_pipelined_reads() override { return {}; }
+    std::vector<std::uint8_t> finish_pipelined_reads(const std::function<unsigned(unsigned)>& ask) override {
+        asked = ask(waiting);
+        std::vector<std::uint8_t> bytes(asked * au2ft601::kFrameSize);
+        std::size_t got = 0;
+        for (int tries = 0; got < bytes.size() && tries < 1000; ++tries)
+            got += fpga_.read(bytes.data() + got, bytes.size() - got, 10).bytes;
+        bytes.resize(got);
+        return bytes;
+    }
+    unsigned waiting{3};
+    unsigned asked{0};
+
+private:
+    FakeFpga& fpga_;
+};
+
 void test_session() {
     FakeFpga fpga;
     Session s(fpga, SessionOptions{}, 0x1000);
@@ -318,6 +349,22 @@ void test_session() {
                    decode_record(recs.back()).marker_type == MarkerType::end && !res.by_window;
     }
     check(order_ok, "streaming run by duration (" + res.failure + ")");
+    {
+        // nocancel teardown: three STATUS replies fill the waiting reads; the
+        // session drops them (no "bytes after the final response") and stays
+        // in step for the next command.
+        NocancelTeardown nc(fpga);
+        Session sn(nc, SessionOptions{}, 0x5000);
+        const auto stale = sn.stale_frames();
+        const auto run = sn.stream({0, 0.02}, nullptr);
+        bool next_ok = false;
+        try {
+            next_ok = sn.status().status == Status::ok;
+        } catch (const std::exception&) {
+        }
+        check(run.pass && nc.asked == 3 && sn.stale_frames() == stale && next_ok,
+              "nocancel teardown: STATUS replies fill the waiting reads and are dropped (" + run.failure + ")");
+    }
     check(res.events[0] + res.events[1] + res.events[2] + res.events[3] > 0, "events streamed");
 
     // A run ended by the FPGA window.

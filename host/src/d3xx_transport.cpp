@@ -233,6 +233,7 @@ void D3xxTransport::close() noexcept {
     if (handle_ != nullptr) {
         (void)FT_Close(static_cast<FT_HANDLE>(handle_));
         handle_ = nullptr;
+        abandoned_.clear();  // reads D3XX never gave back: the device is closed now
         if (trace_) {
             trace_->record(UsbTrace::kClose, FT_OK, 0, 0, 0);
             (void)trace_->dump("close");
@@ -443,7 +444,13 @@ IoResult D3xxTransport::read_pipelined(std::uint8_t* destination, std::size_t ca
     }
 }
 
-std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
+std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() { return end_reads(nullptr); }
+
+std::vector<std::uint8_t> D3xxTransport::finish_pipelined_reads(const std::function<unsigned(unsigned)>& ask) {
+    return end_reads(ask ? &ask : nullptr);
+}
+
+std::vector<std::uint8_t> D3xxTransport::end_reads(const std::function<unsigned(unsigned)>* ask) {
     if (!pipeline_) {
         return {};
     }
@@ -453,50 +460,66 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
     const auto handle = static_cast<FT_HANDLE>(handle_);
     const std::size_t depth = p.overlapped.size();
     // nocancel: with no pipe timeout the reads still waiting never end by
-    // themselves.  Give them 300 ms (a frame in flight), then abort the pipe
-    // (FT_AbortPipe: also the FT601's session abort) and reap them.  Every
-    // read of the run has been taken by then (the final response arrived), or
-    // the run failed.
+    // themselves, and D3XX 1.1.8's FT_AbortPipe does not end them either: on
+    // the lab PC (2026-12-16, board idle) two aborts ended 1 of 4, and a
+    // blocking FT_GetOverlappedResult on the others never returned.  Its
+    // abort only cancels transfers whose libusb status field is set from an
+    // earlier use (disassembly), and it also sends the FT601 the session
+    // abort that ends a link stall, which would spoil a stall for the probe.
+    // So never abort here.  Give the reads 300 ms (a frame in flight), then
+    // ask the caller for one frame per waiting read (the FPGA answers each
+    // STATUS with one 4 KiB frame) and poll up to 2 s.  Reads that still never
+    // end (the board is silent: a stall) are kept with their buffers until
+    // close(), whose FT_Close cancels them, and reported.
     std::vector<bool> done(depth, false);
-    std::vector<bool> aborted(depth, false);
     std::vector<ULONG> got_bytes(depth, 0);
     std::vector<FT_STATUS> got_status(depth, FT_IO_INCOMPLETE);
+    std::vector<bool> filled(depth, false);
+    std::size_t stuck = 0;
     if (p.plan.poll) {
-        const auto give_up = SteadyClock::now() + std::chrono::milliseconds(300);
-        bool waiting = true;
-        while (waiting) {
-            waiting = false;
-            for (std::size_t slot = 0; slot < depth; ++slot) {
-                if (!p.pending[slot] || done[slot]) continue;
-                ULONG transferred = 0;
-                const FT_STATUS status = FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, FALSE);
-                if (status == FT_IO_INCOMPLETE || status == FT_IO_PENDING) {
-                    waiting = true;
-                } else {
-                    done[slot] = true;
-                    got_bytes[slot] = transferred;
-                    got_status[slot] = status;
+        const auto poll_for = [&](int ms) {
+            const auto give_up = SteadyClock::now() + std::chrono::milliseconds(ms);
+            for (;;) {
+                bool waiting = false;
+                for (std::size_t slot = 0; slot < depth; ++slot) {
+                    if (!p.pending[slot] || done[slot]) continue;
+                    ULONG transferred = 0;
+                    const FT_STATUS status = FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, FALSE);
+                    if (status == FT_IO_INCOMPLETE || status == FT_IO_PENDING) {
+                        waiting = true;
+                    } else {
+                        done[slot] = true;
+                        got_bytes[slot] = transferred;
+                        got_status[slot] = status;
+                    }
                 }
+                if (!waiting || SteadyClock::now() >= give_up) return waiting;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            if (!waiting || SteadyClock::now() >= give_up) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        };
+        bool waiting = poll_for(300);
         if (waiting) {
-            // An IN abort can clear the stall itself. Save the ring and the
-            // streaming totals before it, even if no START reply ever came.
-            if (trace_) {
-                trace_->add_note("nocancel before teardown, " + stats_.text());
-                if (trace_->dump("before-abort").empty())
-                    std::fprintf(stderr, "Dantagger: could not save USB trace before FT_AbortPipe\n");
-            }
-            const FT_STATUS status = FT_AbortPipe(handle, kInEndpoint);
-            if (status != FT_OK) stats_.cleanup_failed = true;
-            if (trace_) trace_->record(UsbTrace::kAbort, status, 0, 0, 0xFFFF);
-            for (std::size_t slot = 0; slot < depth; ++slot) {
-                if (p.pending[slot] && !done[slot]) {
-                    aborted[slot] = true;
-                    ++stats_.aborted_at_end;
+            unsigned count = 0;
+            for (std::size_t slot = 0; slot < depth; ++slot) count += p.pending[slot] && !done[slot];
+            if (trace_) trace_->add_note("nocancel before teardown, " + stats_.text());
+            unsigned asked = 0;
+            if (ask != nullptr) {
+                try {
+                    asked = (*ask)(count);
+                } catch (...) {
+                    asked = 0;
                 }
+            }
+            if (trace_) trace_->record(UsbTrace::kAsk, FT_OK, asked, count, 0);
+            if (asked != 0) {
+                const std::vector<bool> before = done;
+                waiting = poll_for(2000);
+                for (std::size_t slot = 0; slot < depth; ++slot) filled[slot] = done[slot] && !before[slot];
+            }
+            if (waiting) {
+                stats_.cleanup_failed = true;
+                for (std::size_t slot = 0; slot < depth; ++slot) stuck += p.pending[slot] && !done[slot];
+                stats_.stuck_at_end += stuck;
             }
         }
     }
@@ -507,6 +530,14 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
         }
         ULONG transferred = got_bytes[slot];
         FT_STATUS status = got_status[slot];
+        if (p.plan.poll && !done[slot]) {
+            // Still owned by D3XX: leave it to close().
+            if (trace_) {
+                trace_->record(UsbTrace::kComplete, FT_IO_INCOMPLETE, 0,
+                               static_cast<std::uint32_t>(p.buffers[slot].size()), static_cast<std::uint32_t>(slot));
+            }
+            continue;
+        }
         for (int attempts = 0; !done[slot] && status == FT_IO_INCOMPLETE && attempts < 100; ++attempts) {
             status = FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, TRUE);
         }
@@ -515,14 +546,10 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
             (void)FT_AbortPipe(handle, kInEndpoint);
             (void)FT_GetOverlappedResult(handle, &p.overlapped[slot], &transferred, TRUE);
         }
-        // A read the end-of-session abort ended is counted as such, not as a
-        // read D3XX ended by itself (read-test's verdict depends on it).
-        const bool expected_abort = status == FT_OPERATION_ABORTED || status == FT_OK || status == FT_TIMEOUT;
-        if (!aborted[slot] || transferred != 0 || !expected_abort) {
-            stats_.add(status == FT_OK, status == FT_TIMEOUT, transferred, p.buffers[slot].size(),
-                       std::chrono::duration<double, std::milli>(SteadyClock::now() - p.submitted[slot]).count(),
-                       steady_seconds());
-        }
+        if (filled[slot]) ++stats_.filled_at_end;
+        stats_.add(status == FT_OK, status == FT_TIMEOUT, transferred, p.buffers[slot].size(),
+                   std::chrono::duration<double, std::milli>(SteadyClock::now() - p.submitted[slot]).count(),
+                   steady_seconds());
         if (trace_) {
             trace_->record(UsbTrace::kComplete, status, transferred,
                            static_cast<std::uint32_t>(p.buffers[slot].size()), static_cast<std::uint32_t>(slot));
@@ -530,14 +557,16 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
         const std::size_t got = std::min<std::size_t>(transferred, p.buffers[slot].size());
         leftover.insert(leftover.end(), p.buffers[slot].begin(), p.buffers[slot].begin() + static_cast<std::ptrdiff_t>(got));
     }
-    for (auto& overlapped : p.overlapped) {
-        (void)FT_ReleaseOverlapped(handle, &overlapped);
+    for (std::size_t slot = 0; slot < depth; ++slot) {
+        if (p.plan.poll && p.pending[slot] && !done[slot]) continue;
+        (void)FT_ReleaseOverlapped(handle, &p.overlapped[slot]);
     }
     if (p.plan.pipe_timeout_ms >= 0 && !set_in_pipe_timeout(kDocumentedPipeTimeoutMs)) stats_.cleanup_failed = true;
     if (trace_) {
         trace_->record(UsbTrace::kEnd, FT_OK, static_cast<std::uint32_t>(leftover.size()), 0, 0);
         trace_->add_note(std::string(read_mode_name(p.plan.mode)) + " mode, " + stats_.text());
     }
+    if (stuck != 0) abandoned_.push_back(std::move(pipeline));
     return leftover;
 }
 

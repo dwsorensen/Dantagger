@@ -74,7 +74,8 @@ struct ReadStats {
     std::uint64_t empty{0};     // ended early with none
     std::uint64_t errors{0};
     bool cleanup_failed{false};       // IN abort or timeout restoration failed
-    std::uint64_t aborted_at_end{0};   // reads reaped after FT_AbortPipe at the end (nocancel)
+    std::uint64_t stuck_at_end{0};     // reads that never ended at the teardown (nocancel; left to close)
+    std::uint64_t filled_at_end{0};    // reads ended by the frames asked for at the teardown (nocancel)
     std::uint64_t bytes{0};
     double first_s{0}, last_s{0};      // steady-clock seconds of the first / last reap
     std::vector<float> empty_lifetimes_ms;   // first 20000

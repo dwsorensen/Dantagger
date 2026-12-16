@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,17 @@ public:
     // without the mode is read as before.
     virtual unsigned begin_pipelined_reads(std::size_t /*read_bytes*/, unsigned /*depth*/) { return 0; }
     virtual std::vector<std::uint8_t> end_pipelined_reads() { return {}; }
+    // end_pipelined_reads for reads that never end by themselves
+    // (DANTAGGER_READ_MODE=nocancel: no pipe timeout, and D3XX's abort does
+    // not end them).  When reads still wait after a short grace the transport
+    // calls ask(n): the caller makes the device send n more whole reads' worth
+    // of frames (tdcctl: n STATUS commands, one 4 KiB reply each) and returns
+    // how many it asked for.  Those bytes are returned with the rest.  Reads
+    // that still never end are left to close().
+    virtual std::vector<std::uint8_t> finish_pipelined_reads(const std::function<unsigned(unsigned)>& ask) {
+        (void)ask;
+        return end_pipelined_reads();
+    }
 };
 
 }  // namespace au2ft601

@@ -247,7 +247,7 @@ lab PC):
   `DANTAGGER_NO_AUTO_USB_RESET=1` stops the open-time RESET_USB, so a
   reconnect cannot clear a freeze before the probe.
 
-**Streaming read experiments (0.3.3)**
+**Streaming read experiments (0.3.5)**
 
 See the [lab runbook](docs/investigations/link-stall/runbooks/NOCANCEL.md)
 for the idle check and the measurement. `DANTAGGER_READ_MODE` selects the
@@ -260,10 +260,14 @@ streaming read pattern.
   If setup fails the run stops with an error.
 
 With the board idle, `DANTAGGER_READ_MODE=nocancel tdcctl read-test 3`
-checks that all four reads stay pending until cleanup and tests STATUS
-afterward. Cleanup may clear a freeze when it aborts outstanding reads.
-Set `DANTAGGER_USB_TRACE=DIR` to save the recent calls and read totals
-before that abort. The app's `USB:` log line identifies the mode.
+checks that all four reads stay pending while idle and tests STATUS
+afterward. D3XX does not end zero-timeout reads, and its abort did not
+either, so at the end of a run the four reads are filled with STATUS
+replies (one 4 KiB frame each) and the replies are dropped. Nothing aborts
+the IN pipe, so a freeze is left intact for `tdcctl stall-probe`. On a
+freeze the reads stay pending until the device is closed. Set
+`DANTAGGER_USB_TRACE=DIR` to save the recent calls and read totals. The
+app's `USB:` log line identifies the mode.
 
 `python3 tools/usb_capture_summary.py DIR --trace DIR/trace [--at HH:MM:SS]`
 turns the capture into a report:

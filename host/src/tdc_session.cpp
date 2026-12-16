@@ -322,6 +322,16 @@ Response Session::simple(Opcode opcode) {
 }
 
 Response Session::status() { return simple(Opcode::status); }
+
+std::vector<std::uint64_t> Session::request_status_frames(unsigned count) {
+    std::vector<std::uint64_t> transactions;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto t = next_transaction();
+        write_frame(encode_simple(Opcode::status, t));
+        transactions.push_back(t);
+    }
+    return transactions;
+}
 Response Session::probe() { return simple(Opcode::probe); }
 Response Session::readback() { return simple(Opcode::readback); }
 Response Session::gpx_read_config() { return simple(Opcode::gpx_read_config); }
@@ -424,6 +434,36 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
                                : 0;
     const bool pipelined = depth > 0;
     result.pipeline_depth = depth;
+    // Ends the pipelined reads.  Reads that never end by themselves
+    // (nocancel) are filled with STATUS replies, which are dropped here; the
+    // other bytes are returned.
+    std::vector<std::uint64_t> fill_transactions;
+    const auto finish_reads = [&]() {
+        auto bytes = transport_.finish_pipelined_reads([&](unsigned count) {
+            auto sent = request_status_frames(count);
+            fill_transactions.insert(fill_transactions.end(), sent.begin(), sent.end());
+            return static_cast<unsigned>(sent.size());
+        });
+        if (fill_transactions.empty()) return bytes;
+        // The scanner may hold the start of a frame: the rest of it comes first.
+        std::size_t at = std::min(bytes.size(), (au2ft601::kFrameSize - scanner_.buffered_bytes() % au2ft601::kFrameSize) %
+                                                    au2ft601::kFrameSize);
+        std::vector<std::uint8_t> kept(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(at));
+        for (; at + au2ft601::kFrameSize <= bytes.size(); at += au2ft601::kFrameSize) {
+            Frame frame{};
+            std::copy_n(bytes.begin() + static_cast<std::ptrdiff_t>(at), frame.size(), frame.begin());
+            std::string error;
+            if (frame_type(frame) == au2ft601::FrameType::response) {
+                const auto response = decode_response(frame, error);
+                if (response && std::find(fill_transactions.begin(), fill_transactions.end(),
+                                          response->transaction_id) != fill_transactions.end())
+                    continue;
+            }
+            kept.insert(kept.end(), frame.begin(), frame.end());
+        }
+        kept.insert(kept.end(), bytes.begin() + static_cast<std::ptrdiff_t>(at), bytes.end());
+        return kept;
+    };
 
     // Bookkeeping per record (events: a bit test and a count; markers decoded);
     // false if the run's record rules are broken.
@@ -535,7 +575,7 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
                         result.start_ack = response;
                         if (response->status != Status::ok) {
                             result.failure = "START was refused: " + status_name(response->status);
-                            if (pipelined) (void)transport_.end_pipelined_reads();
+                            if (pipelined) (void)finish_reads();
                             return result;   // nothing started
                         }
                         if (!response->stream.capture_requested() || response->stream.run_id != result.run_id ||
@@ -614,7 +654,7 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
     }
     result.seconds = seconds_since(start);
     if (pipelined) {
-        const auto leftover = transport_.end_pipelined_reads();
+        const auto leftover = finish_reads();
         if (!leftover.empty()) {
             bytes_read_ += leftover.size();
             last_bytes_at_ = Clock::now();

@@ -143,3 +143,23 @@ current state are in `../AGENTS.md`.
   startup and idle reads, and saves a trace before the cleanup abort.
   Added a simulated D3XX transport test and the lab PC procedure in
   `docs/investigations/link-stall/runbooks/NOCANCEL.md`. Hardware pending.
+- 2026-12-16: 0.3.4: the nocancel cleanup no longer waits without a limit
+  (polls 300 ms, then up to two FT_AbortPipe calls with 1 s each; reads that
+  never end are reported and kept until close). `nocancel_tests` covers an
+  abort that never ends the reads and one where only the second does. Lab
+  PC idle test: 1 of 4 zero-timeout reads ended after two aborts
+  (`docs/investigations/link-stall/sessions/2026-12-16-nocancel-idle/`).
+- 2026-12-16: 0.3.5: nocancel teardown by asking for frames instead of
+  aborting. D3XX 1.1.8's FT_AbortPipe only cancels transfers whose libusb
+  status is set from an earlier use, so it does not end zero-timeout reads.
+  `Transport::finish_pipelined_reads(ask)` (virtual appended at the end of
+  the class; the app neither subclasses nor calls it, so it keeps the 0.3
+  soname), `Session::request_status_frames`, the run's leftover drops those
+  replies, `tdcctl read-test` fills its reads the same way, trace kind `Q`,
+  `ReadStats::filled_at_end` / `stuck_at_end` (the abort count is gone).
+  Tests: host 263 (new: a FakeFpga wrapper ends a run with three STATUS
+  fills), `nocancel_tests` rewritten (never aborts, never blocks, silent
+  board, half the replies, a throwing ask, release of only ended reads),
+  ftcfg, core 4,494,044 (the "joined mid-run" flake failed twice, 588 of
+  4727, then passed). Lab PC idle test PASS twice.
+

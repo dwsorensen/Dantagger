@@ -696,7 +696,18 @@ public:
                 break;
             }
         }
-        bytes += d3xx_->end_pipelined_reads().size();
+        // nocancel: the reads still waiting are filled with STATUS replies
+        // (one 4 KiB frame each), as at the end of a streaming run.
+        std::uint64_t fill_transactions = 0;
+        const auto teardown_bytes = d3xx_->finish_pipelined_reads([&](unsigned count) {
+            const auto sent = session_->request_status_frames(count);
+            fill_transactions += sent.size();
+            return static_cast<unsigned>(sent.size());
+        });
+        if (fill_transactions == 0) bytes += teardown_bytes.size();
+        else if (teardown_bytes.size() != fill_transactions * au2ft601::kFrameSize)
+            say("note: the teardown returned " + std::to_string(teardown_bytes.size()) + " bytes for " +
+                std::to_string(fill_transactions) + " STATUS replies");
         const auto& st = d3xx_->read_stats();
         say(st.text());
         if (!d3xx_->pipe_timeout_note().empty()) say("after the test: " + d3xx_->pipe_timeout_note());
@@ -717,9 +728,12 @@ public:
                                           fixed(life, 0) + " ms; the stress comes from the staggered submissions only";
             break;
         case au2ft601::ReadMode::nocancel:
-            passed = passed && st.reads() == 0 && st.aborted_at_end == depth && bytes == 0;
-            verdict = passed ? "PASS, all four reads stayed pending until cleanup"
-                             : "FAIL, expected four pending reads, no early completions and successful cleanup";
+            passed = passed && bytes == 0 && st.full == depth && st.reads() == depth && st.filled_at_end == depth &&
+                     st.stuck_at_end == 0 && teardown_bytes.size() == depth * au2ft601::kFrameSize;
+            verdict = passed ? "PASS, all " + std::to_string(depth) +
+                                   " reads stayed pending while idle and ended full with STATUS replies at the teardown"
+                             : "FAIL, expected " + std::to_string(depth) +
+                                   " reads pending while idle, then all ended full by STATUS replies at the teardown";
             break;
         }
         say("READ TEST (" + std::string(au2ft601::read_mode_name(d3xx_->read_mode())) + "): " + verdict);

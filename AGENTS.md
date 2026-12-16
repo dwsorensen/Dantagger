@@ -71,6 +71,19 @@ record; for app work read Dantagger-App's AGENTS.md.
     on the lab PC when asked.
   - 12-16: restructured the record into `docs/investigations/link-stall/`
     (user: "go ahead and restructure it ... push to remote").
+  - 12-16 (lab PC): "do steps 1-3 rn" of NOCANCEL.md, then "make the
+    fix, rebuild and rerun the idle test". 0.3.3's idle test hung in the
+    cleanup (blocking wait on aborted zero-timeout reads). 0.3.4 polls with
+    deadlines, aborts twice, keeps reads that never end until close
+    (`ReadStats::stuck_at_end`). On the board two aborts ended 1 of 4
+    reads, and STATUS then got no answer in that process; the board was
+    healthy afterwards. The user then asked for the proposed fix ("Yeah go
+    ahead ... Push to remote when you're done"). 0.3.5: the nocancel
+    teardown asks for one STATUS reply per waiting read and never aborts
+    (`Transport::finish_pipelined_reads`, appended virtual: no app rebuild;
+    `Session::request_status_frames`). Idle test PASS on the board (4 reads
+    filled, STATUS OK, 12 stalls unchanged). **Step 4 (the 2-3 h app run) is
+    next, by the user.** Session `sessions/2026-12-16-nocancel-idle/`.
 - 2026-12-14 (TDC_Firmware): "Please copy the ftcfg into Dantagger and update
   it to support 50 MHz. Please make the change, config the chip, confirm it,
   then report back". Done: `host/src/ftcfg_main.cpp` from Test_project

@@ -207,6 +207,12 @@ public:
     Response transact(const Frame& command, std::uint64_t transaction);
     std::uint64_t next_transaction() { return next_transaction_++; }
     std::size_t stale_frames() const noexcept { return stale_frames_; }
+    // Sends `count` STATUS commands without waiting for the answers and
+    // returns their transaction numbers.  The end of a nocancel streaming run
+    // uses it to fill reads that never end by themselves (one 4 KiB reply
+    // each; Transport::finish_pipelined_reads).  Throws SessionError if a
+    // write fails.
+    std::vector<std::uint64_t> request_status_frames(unsigned count);
     // Clocking of the loaded image, from the last response (nullopt before
     // the first).  Commands are checked against it before they are sent.
     const std::optional<LinkTiming>& timing() const noexcept { return timing_; }

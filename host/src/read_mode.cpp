@@ -114,13 +114,14 @@ std::string ReadStats::text() const {
     const double span = last_s - first_s;
     char b[512];
     std::snprintf(b, sizeof b,
-                  "reads: %llu full, %llu ended part-filled (%.1f/s), %llu ended empty (%.1f/s), %llu errors, "
-                  "%llu reaped after an abort at the end; %.1f MB",
+                  "reads: %llu full, %llu ended part-filled (%.1f/s), %llu ended empty (%.1f/s), %llu errors; %.1f MB",
                   static_cast<unsigned long long>(full), static_cast<unsigned long long>(part),
                   span > 0 ? static_cast<double>(part) / span : 0.0, static_cast<unsigned long long>(empty),
                   span > 0 ? static_cast<double>(empty) / span : 0.0, static_cast<unsigned long long>(errors),
-                  static_cast<unsigned long long>(aborted_at_end), static_cast<double>(bytes) / 1e6);
+                  static_cast<double>(bytes) / 1e6);
     std::string s = b;
+    if (filled_at_end) s += "; " + std::to_string(filled_at_end) + " ended at the teardown by frames asked for";
+    if (stuck_at_end) s += "; " + std::to_string(stuck_at_end) + " never ended (left to close)";
     if (cleanup_failed) s += "; USB read cleanup failed";
     if (!empty_lifetimes_ms.empty()) {
         std::snprintf(b, sizeof b, "; empty reads lived %.1f ms (median)", median_ms(empty_lifetimes_ms));

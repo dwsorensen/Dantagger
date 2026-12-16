@@ -12,6 +12,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
+#include <stdexcept>
 #include <string>
 
 #ifdef NDEBUG
@@ -19,12 +21,12 @@
 #endif
 
 namespace {
-enum class Fault { none, timeout, init, submit, abort_pipe, restore, reap };
+enum class Fault { none, timeout, init, submit, restore, reap };
 Fault fault{};
-int initialized{}, pending{}, aborts{};
-bool aborted{}, deliver{};
+int initialized{};
+std::set<LPOVERLAPPED> pending;  // submitted and not yet ended
+int deliveries{};                 // reads the "board" will fill next
 DWORD timeout_ms = 5000;
-au2ft601::UsbTrace* trace{};
 }  // namespace
 
 FT_STATUS FT_CreateDeviceInfoList(LPDWORD n) { *n = 1; return FT_OK; }
@@ -32,7 +34,7 @@ FT_STATUS FT_GetDeviceInfoDetail(DWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPVO
     std::memcpy(serial, "mock", 5);
     return FT_OK;
 }
-FT_STATUS FT_Create(PVOID, DWORD, FT_HANDLE* handle) { *handle = &pending; return FT_OK; }
+FT_STATUS FT_Create(PVOID, DWORD, FT_HANDLE* handle) { *handle = &initialized; return FT_OK; }
 FT_STATUS FT_Close(FT_HANDLE) { return FT_OK; }
 FT_STATUS FT_GetChipConfiguration(FT_HANDLE, PVOID raw) {
     auto* config = static_cast<FT_60XCONFIGURATION*>(raw);
@@ -66,38 +68,30 @@ FT_STATUS FT_InitializeOverlapped(FT_HANDLE, LPOVERLAPPED) {
     ++initialized;
     return FT_OK;
 }
-FT_STATUS FT_ReleaseOverlapped(FT_HANDLE, LPOVERLAPPED) {
-    assert(pending == 0);
+FT_STATUS FT_ReleaseOverlapped(FT_HANDLE, LPOVERLAPPED o) {
+    assert(pending.count(o) == 0 && "released a read D3XX still owns");
     --initialized;
     return FT_OK;
 }
-FT_STATUS FT_ReadPipeAsync(FT_HANDLE, UCHAR fifo, PUCHAR, ULONG bytes, PULONG, LPOVERLAPPED) {
-    assert(fifo == 0 && bytes == 4096 && timeout_ms == 0 && pending < 4);
-    if (fault == Fault::submit && pending == 2) return FT_IO_ERROR;
-    ++pending;
+FT_STATUS FT_ReadPipeAsync(FT_HANDLE, UCHAR fifo, PUCHAR, ULONG bytes, PULONG, LPOVERLAPPED o) {
+    assert(fifo == 0 && bytes == 4096 && timeout_ms == 0 && pending.size() < 4);
+    if (fault == Fault::submit && pending.size() == 2) return FT_IO_ERROR;
+    pending.insert(o);
     return FT_IO_PENDING;
 }
-FT_STATUS FT_GetOverlappedResult(FT_HANDLE, LPOVERLAPPED, PULONG bytes, BOOL wait) {
-    assert(pending > 0 && (!wait || aborted));
-    if (!aborted && !deliver) return FT_IO_INCOMPLETE;
-    --pending;
-    *bytes = deliver ? 4096 : 0;
-    deliver = false;
-    if (aborted && fault == Fault::reap) return FT_IO_ERROR;
-    return aborted ? FT_OPERATION_ABORTED : FT_OK;
+// D3XX 1.1.8 never ends a zero-timeout read by itself, and its abort did not
+// end them on the lab PC: only data does (the board's frames).
+FT_STATUS FT_GetOverlappedResult(FT_HANDLE, LPOVERLAPPED o, PULONG bytes, BOOL wait) {
+    assert(pending.count(o) == 1 && !wait && "nocancel only polls");
+    if (deliveries == 0) return FT_IO_INCOMPLETE;
+    --deliveries;
+    pending.erase(o);
+    *bytes = 4096;
+    return fault == Fault::reap ? FT_IO_ERROR : FT_OK;
 }
-FT_STATUS FT_AbortPipe(FT_HANDLE, UCHAR ep) {
-    assert(ep == 0x82 && pending > 0);
-    const auto files = trace->files();
-    assert(files.size() == static_cast<std::size_t>(aborts + 1));
-    std::ifstream input(files.back());
-    const std::string text((std::istreambuf_iterator<char>(input)), {});
-    assert(text.find("# reason: before-abort") != std::string::npos);
-    if (fault == Fault::none)
-        assert(text.find("nocancel before teardown, reads: 1 full") != std::string::npos);
-    ++aborts;
-    aborted = true;
-    return fault == Fault::abort_pipe ? FT_IO_ERROR : FT_OK;
+FT_STATUS FT_AbortPipe(FT_HANDLE, UCHAR) {
+    assert(false && "nocancel never aborts the IN pipe (it ends a link stall before the probe)");
+    return FT_OK;
 }
 
 int main() {
@@ -109,8 +103,21 @@ int main() {
     options.in_urb_buffer_size = 4096;
     au2ft601::D3xxTransport transport(options);
     transport.open_by_serial("mock");
-    trace = transport.trace();
-    for (const auto failure : {Fault::init, Fault::timeout, Fault::submit}) {
+    const auto& stats = transport.read_stats();
+    const auto reset = [] {
+        pending.clear();
+        initialized = 0;
+        deliveries = 0;
+    };
+    unsigned asked = 0;
+    const auto board = [&](unsigned count) {   // answers every STATUS
+        asked = count;
+        deliveries += static_cast<int>(count);
+        return count;
+    };
+
+    // Setup failures: refused, nothing left behind.
+    for (const auto failure : {Fault::init, Fault::timeout}) {
         fault = failure;
         try {
             (void)transport.begin_pipelined_reads(262144, 8);
@@ -118,31 +125,79 @@ int main() {
         } catch (const au2ft601::DeviceError& e) {
             assert(std::string(e.what()).find("FT_IO_ERROR") != std::string::npos);
         }
-        assert(!initialized && !pending && timeout_ms == 5000);
+        assert(!initialized && pending.empty() && timeout_ms == 5000);
     }
-    assert(aborts == 1);
+    // A submit failure: the two reads already submitted never end; they are
+    // reported and kept (not released) instead of hanging.
+    fault = Fault::submit;
+    try {
+        (void)transport.begin_pipelined_reads(262144, 8);
+        assert(false);
+    } catch (const au2ft601::DeviceError& e) {
+        assert(std::string(e.what()).find("FT_IO_ERROR") != std::string::npos);
+    }
+    assert(pending.size() == 2 && initialized == 2 && stats.stuck_at_end == 2 && timeout_ms == 5000);
+    reset();
+
+    // The normal end: one read filled during the run, then the four still
+    // waiting are filled by the board's replies: all full, nothing aborted.
     fault = Fault::none;
-    aborted = false;
     assert(transport.begin_pipelined_reads(262144, 8) == 4);
     std::uint8_t buffer[4096];
     assert(transport.read(buffer, sizeof buffer, 1).status == au2ft601::IoStatus::timeout);
-    assert(pending == 4 && transport.read_stats().reads() == 0);
-    deliver = true;
-    assert(transport.read(buffer, sizeof buffer, 1).bytes == 4096 && pending == 4);
-    assert(transport.end_pipelined_reads().empty());
-    const auto& stats = transport.read_stats();
-    assert(stats.full == 1 && stats.reads() == 1 && stats.aborted_at_end == 4);
-    assert(!initialized && !pending && timeout_ms == 5000 && aborts == 2);
-    assert(!stats.cleanup_failed);
-    for (const auto failure : {Fault::abort_pipe, Fault::reap, Fault::restore}) {
-        fault = failure;
-        aborted = false;
-        assert(transport.begin_pipelined_reads(262144, 8) == 4);
-        assert(transport.end_pipelined_reads().empty());
-        assert(!initialized && !pending);
-        if (failure == Fault::reap) assert(stats.errors == 4);
-        else assert(stats.cleanup_failed);
+    assert(pending.size() == 4 && stats.reads() == 0);
+    deliveries = 1;
+    assert(transport.read(buffer, sizeof buffer, 1).bytes == 4096 && pending.size() == 4);
+    const auto bytes = transport.finish_pipelined_reads(board);
+    assert(asked == 4 && bytes.size() == 4 * 4096);
+    assert(stats.full == 5 && stats.reads() == 5 && stats.filled_at_end == 4 && stats.stuck_at_end == 0);
+    assert(!stats.cleanup_failed && !initialized && pending.empty() && timeout_ms == 5000);
+    {
+        const auto file = transport.trace()->dump("test");
+        std::ifstream input(file);
+        const std::string text((std::istreambuf_iterator<char>(input)), {});
+        assert(text.find(" Q 0 FT_OK 4 4") != std::string::npos);
+        assert(text.find("# note: nocancel before teardown, reads: 1 full") != std::string::npos);
     }
+
+    // No way to ask (end_pipelined_reads, close): reported, kept, no hang.
+    assert(transport.begin_pipelined_reads(262144, 8) == 4);
+    assert(transport.end_pipelined_reads().empty());
+    assert(stats.stuck_at_end == 4 && stats.cleanup_failed && pending.size() == 4 && initialized == 4);
+    assert(stats.text().find("4 never ended (left to close)") != std::string::npos);
+    reset();
+
+    // A silent board (a stall): asked, nothing arrives in 2 s; kept.
+    assert(transport.begin_pipelined_reads(262144, 8) == 4);
+    assert(transport.finish_pipelined_reads([](unsigned count) { return count; }).empty());
+    assert(stats.stuck_at_end == 4 && stats.filled_at_end == 0 && stats.cleanup_failed && pending.size() == 4);
+    reset();
+
+    // Half the replies arrive.
+    assert(transport.begin_pipelined_reads(262144, 8) == 4);
+    assert(transport.finish_pipelined_reads([](unsigned count) {
+                         deliveries = 2;
+                         return count;
+                     }).size() == 2 * 4096);
+    assert(stats.filled_at_end == 2 && stats.stuck_at_end == 2 && pending.size() == 2 && initialized == 2);
+    reset();
+
+    // Asking fails (the write throws): kept.
+    assert(transport.begin_pipelined_reads(262144, 8) == 4);
+    assert(transport.finish_pipelined_reads([](unsigned) -> unsigned { throw std::runtime_error("write"); }).empty());
+    assert(stats.stuck_at_end == 4 && pending.size() == 4);
+    reset();
+
+    // Replies end the reads with an error, or the timeout cannot be restored.
+    fault = Fault::reap;
+    assert(transport.begin_pipelined_reads(262144, 8) == 4);
+    (void)transport.finish_pipelined_reads(board);
+    assert(stats.errors == 4 && stats.filled_at_end == 4 && pending.empty() && !initialized);
+    fault = Fault::restore;
+    assert(transport.begin_pipelined_reads(262144, 8) == 4);
+    (void)transport.finish_pipelined_reads(board);
+    assert(stats.cleanup_failed && stats.full == 4 && pending.empty() && !initialized);
+
     transport.close();
     std::filesystem::remove_all(dir);
     std::puts("nocancel_tests PASS");

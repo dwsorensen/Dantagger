@@ -15,9 +15,12 @@ evidence:
 3. update "Established", "Ruled out" and "Open";
 4. commit and push.
 
-**Next lab test** — follow [the 0.3.3 nocancel runbook](runbooks/NOCANCEL.md).
-First verify that four idle reads remain pending. Then run the usual
-measurement with tracing enabled. No board results yet for this version.
+**Next lab test:** the measurement step of the
+[nocancel runbook](runbooks/NOCANCEL.md) on 0.3.5 or later. Its idle check
+passed on the lab PC on 12-16
+([session](sessions/2026-12-16-nocancel-idle/README.md)). D3XX's abort
+does not end zero-timeout reads (1 of 4 ended), so since 0.3.5 the teardown
+fills them with STATUS replies and never aborts.
 
 ## Layout
 
@@ -121,6 +124,7 @@ Stress depth below is the requested application depth.
 | 12-15/16 night | lab | Release 6 | 3 | app, default | 4 stalls; the last 753 743 frames in (~777 s) | the app's automatic RESET_USB on reconnect | `2026-12-16-readmode/NOTES.md` |
 | 12-16 run 1 | lab | Release 6 | 3 | app on 0.3.2, **stress** (64 x 256 KiB, staggered) | **no freeze in 1962 s** (3.98 MB/s) | stopped by the user | `2026-12-16-readmode` |
 | 12-16 run 2 | lab | Release 6 | 3 | app on 0.3.2, **stress** | froze at 1065.3 s (1 032 686 frames) | **FT_AbortPipe** (probe step 2; step 1 reopen failed) | `2026-12-16-readmode` |
+| 12-16 | lab | Release 6 | 3 | `tdcctl read-test` on 0.3.3 / 0.3.4 / 0.3.5, **nocancel**, idle | no stall (idle). 0.3.3 hung in the cleanup; on 0.3.4 two `FT_AbortPipe` calls ended 1 of 4 zero-timeout reads, and STATUS then got no answer; **0.3.5 PASS** (4 reads filled by STATUS replies) | process exit; board healthy after | `2026-12-16-nocancel-idle` |
 
 The FPGA's "longest earlier wait for the FT601 that ended by itself"
 (field 118) is the only sign that might come before a freeze:
@@ -182,11 +186,19 @@ instead of the run.
   the FT601's IN session. Reword it.
 - In 0.3.2, `nocancel` tried to submit 64 reads before START and blocked
   in `acquire_pipe_slot` with no data and no timeout to free a slot
-  (`sessions/2026-12-16-readmode/gdb-nocancel.txt`). Version 0.3.3 primes
-  four one-frame reads and reports setup failures. The two-second watchdog
-  stays active. No pre-run abort or fixed stream mode. The existing cleanup
-  abort can clear a freeze before the probe. Save the `before-abort` trace
-  and compare FPGA stall counts even if step 1 succeeds.
+  (`sessions/2026-12-16-readmode/gdb-nocancel.txt`). **0.3.3 then hung in
+  the cleanup instead** (blocking wait on aborted reads that never end);
+  0.3.4 polls with deadlines and reports reads that never end
+  (`sessions/2026-12-16-nocancel-idle/`). D3XX 1.1.8's `FT_AbortPipe`
+  only cancels transfers whose libusb status is left set from an earlier
+  use (disassembly), so with zero-timeout reads it ended 1 of 4. **Fixed in
+  0.3.5:** the teardown asks for one STATUS reply per waiting read
+  (`Transport::finish_pipelined_reads`, `Session::request_status_frames`)
+  and never aborts. That also removes the old risk of the cleanup abort
+  clearing a freeze before the probe. On a freeze the reads stay pending
+  until close. Version 0.3.3 introduced four one-frame reads and reports
+  setup failures. The two-second watchdog stays active. No pre-run abort or
+  fixed stream mode.
 - The ~81 ms stress statistic includes waiting for a slot and reaping.
   Eight submissions take ~10.15 ms. Verify actual URB lifetimes before
   concluding that the 10 ms timeout was ignored. See [Astra](astra_report.md).
@@ -201,7 +213,7 @@ instead of the run.
 | `tdcctl stall-probe` | Run during a freeze, app closed. Recovery ladder: reopen; FT_AbortPipe; FT_FlushPipe; USB port reset; RESET_USB. STATUS after each step |
 | `tdcctl read-test [S]` | How D3XX ends reads in the current read mode, board idle |
 | `tdcctl reset-usb` | RESET_USB: the FPGA pulses FT_RESET_N |
-| `DANTAGGER_USB_TRACE=DIR` | The library's FTDI calls. Dumps after 1 s without data, before a nocancel cleanup abort and at close |
+| `DANTAGGER_USB_TRACE=DIR` | The library's FTDI calls. Dumps after 1 s without data and at close (`Q` = nocancel teardown asked for frames) |
 | `DANTAGGER_NO_AUTO_USB_RESET=1` | Stops the app's reconnect from sending RESET_USB, which would clear a freeze before it can be probed |
 | `DANTAGGER_READ_MODE=default\|stress\|nocancel` | Read pattern experiments (`host/src/read_mode.*`) |
 | `tools/usb_capture.py` | usbmon capture of the FT601's transfers. Needs sudo, which asks for a password on the lab PC, so the user starts it |
