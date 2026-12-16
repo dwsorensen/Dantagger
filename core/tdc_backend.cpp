@@ -322,14 +322,14 @@ TdcBackend::TdcBackend(const TdcOptions& options)
             // an image paired with the other clock stays silent.
             const std::string clock_note = d3xx_ ? ". " + tdcctl::ft601_clock_note(d3xx_->fifo_clock()) : "";
             // DANTAGGER_NO_AUTO_USB_RESET=1 keeps a wedged link wedged for
-            // tdcctl stall-probe (docs/STALL_DIAGNOSIS.md).
+            // tdcctl stall-probe (docs/investigations/link-stall/runbooks/STALL_DIAGNOSIS.md).
             const char* no_reset = std::getenv("DANTAGGER_NO_AUTO_USB_RESET");
             const bool reset_allowed = options.reset_usb_if_silent && !(no_reset && *no_reset && *no_reset != '0');
             if (!reset_allowed) {
                 throw tdcctl::SessionError(e.what() + clock_note +
                                                (options.reset_usb_if_silent
                                                     ? ". Not reset automatically (DANTAGGER_NO_AUTO_USB_RESET is set): "
-                                                      "run tdcctl stall-probe now (docs/STALL_DIAGNOSIS.md)"
+                                                      "run tdcctl stall-probe now (docs/investigations/link-stall/runbooks/STALL_DIAGNOSIS.md)"
                                                     : ""),
                                            true);
             }

@@ -1,8 +1,13 @@
 # Read-mode test of the link stall (runbook for the lab PC's agent)
 
+> **Status 2026-12-16:** run on 2026-12-16 with a shorter procedure (the
+> user's choice). Results are in `../sessions/2026-12-16-readmode/`: the
+> hypothesis it tests is refuted, and `nocancel` hangs. Read `../README.md`
+> first; do not rerun this as written.
+
 Written 2026-12-15 for Dantagger 0.3.2. **If you are an agent on the lab PC
 and the user asked you to run the read-mode test: read this whole file, then
-follow it step by step.** It builds on `docs/STALL_DIAGNOSIS.md` (the first
+follow it step by step.** It builds on `STALL_DIAGNOSIS.md` (the first
 diagnosis run); read that file's "Safety rules" too. Report back as
 described in "What to send back". If something here does not match what you
 see, stop and tell the user. Do not improvise around it.
@@ -44,7 +49,7 @@ either way:
 
 ## Safety rules
 
-All of `docs/STALL_DIAGNOSIS.md` "Safety rules" apply. In short:
+All of `STALL_DIAGNOSIS.md` "Safety rules" apply. In short:
 
 - do not program the FPGA or write the FT601's configuration (it stays at
   50 MHz for Release 6);
@@ -170,7 +175,7 @@ app configures the board in step 3.
    - reads end part-filled only while data flows, so the rate matters;
    - note the start time.
 
-4. **When it freezes**, follow `docs/STALL_DIAGNOSIS.md` step 4, items 1-4:
+4. **When it freezes**, follow `STALL_DIAGNOSIS.md` step 4, items 1-4:
    1. note the time and the LEDs;
    2. save the app log to `<D>/stress-app-N.txt`;
    3. close the app;

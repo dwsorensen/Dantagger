@@ -1,0 +1,215 @@
+usb_capture_summary: /home/qittlab/stall-20261215-1233 (1 capture file(s) read)
+Capture: 12:33:33.529 .. 12:56:01.882 (1348.4 s), 323506 usbmon events, 323440 of them the FT601's (bus 2, device number(s) 18, 19)
+Capture settings: method tcpdump, FT601 000000000001 at 5000 Mb/s, bellamd2
+
+Per endpoint (S = submitted by the PC, C = completed):
+  ep 0x00 ctrl  submitted 5, completed 5, 0.0 MB; endings: ok x5
+  ep 0x01 bulk  submitted 80794, completed 80794, 1.6 MB; endings: ok x80794
+  ep 0x02 bulk  submitted 19, completed 19, 0.1 MB; endings: ok x19
+  ep 0x80 ctrl  submitted 114, completed 114, 0.0 MB; endings: ok x84, EPIPE (endpoint halted: the device answered STALL) x30
+  ep 0x82 bulk  submitted 80788, completed 80788, 423.2 MB; endings: ENOENT (cancelled by the PC) x79159, ok x1629
+
+USB ERRORS (30):
+  12:35:04.779      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:35:04.780      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:35:04.780      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:35:04.780      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:35:04.781      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:35:04.781      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:44.115      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:44.115      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:44.115      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:44.116      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:44.116      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:44.116      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:54.895      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:54.895      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:54.896      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:54.896      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:54.896      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:54.897      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:58.756      +0.000 ms  C  ep 0x80 ctrl dev  19  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:55:58.756      +0.000 ms  C  ep 0x80 ctrl dev  19  EPIPE (endpoint halted: the device answered STALL) len      0
+
+Data from the FT601 (ep 0x82): 423.2 MB in 1628 transfers, 12:35:04.836 .. 12:56:01.882
+Gaps of 1 s or more in data from the FT601, longest first (idle time between measurements is a gap too; the stall is picked below):
+  12:51:58.891 .. 12:56:01.764   242.9 s, the PC asking  12 % of it
+  12:35:23.821 .. 12:35:32.544     8.7 s, the PC asking 100 % of it
+  12:45:43.138 .. 12:45:51.359     8.2 s, the PC asking 100 % of it
+  12:43:09.186 .. 12:43:16.405     7.2 s, the PC asking 100 % of it
+  12:37:41.138 .. 12:37:46.552     5.4 s, the PC asking 100 % of it
+  12:43:03.672 .. 12:43:08.986     5.3 s, the PC asking 100 % of it
+  12:39:54.141 .. 12:39:59.053     4.9 s, the PC asking 100 % of it
+  12:44:15.037 .. 12:44:19.748     4.7 s, the PC asking 100 % of it
+
+THE STALL: from 12:51:58.891 (the last data from the FT601) for 242.9 s; picked by --at 12:52:07.000
+  reads the PC had waiting on 0x82 when the data stopped: 7
+  the PC had at least one read waiting for 12 % of the gap (its last second left out)
+  during the gap: 405 reads submitted on 0x82; reads ended: ENOENT (cancelled by the PC) len 0 x385, ENOENT (cancelled by the PC) len 4096 x10, ENOENT (cancelled by the PC) len 126976 x6, ENOENT (cancelled by the PC) len 258048 x5, ENOENT (cancelled by the PC) len 131072 x1, ENOENT (cancelled by the PC) len 1024 x1
+  PC-to-FT601 transfers on 0x02 (commands) completed during the gap: ok x5
+  other endpoints during the gap: ep 0x00 ctrl C x5, ep 0x00 ctrl S x5, ep 0x01 bulk C x409, ep 0x01 bulk S x409, ep 0x80 ctrl C x69, ep 0x80 ctrl S x69
+  FT601 USB state (devices.log) around the gap: 12:52:08.751 bus 2 device 18; 12:52:38.932 bus 2 device 18; 12:53:09.108 bus 2 device 18; 12:53:39.269 bus 2 device 18; 12:54:09.388 bus 2 device 18; 12:54:39.545 bus 2 device 18; 12:55:09.685 bus 2 device 18; 12:55:39.852 bus 2 device 18; 12:55:58.130 absent; 12:55:58.534 bus 2 device 19
+  the last data before the gap: 12:51:58.891, 262144 bytes, first bytes (not captured)
+
+WHAT IT SAYS:
+  USB errors during the gap: EPIPE (endpoint halted: the device answered STALL) x18. An endpoint halt (EPIPE) means the FT601 itself refused the endpoint.
+  Mixed: the PC had a read waiting for only 12 % of the gap (it stopped and restarted reading). Look at when reads were waiting (the listing below) against when the app was closed or the probe ran.
+  The FT601 accepted 5 PC-to-FPGA transfer(s) during the gap: its OUT direction kept working.
+
+Transfers around the start of the gap (time relative to the last data):
+    -166.430 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+    -166.396 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+    -166.310 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+    -166.291 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data ee 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+    -166.270 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+    -166.244 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+    -166.228 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data ef 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+    -166.208 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+    -100.048 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len 258048
+     -99.871 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -99.846 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f0 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -99.820 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -67.354 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len 126976
+     -67.209 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -67.186 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f1 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -67.160 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.938 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len   4096
+     -66.801 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     -66.732 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.711 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f2 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.689 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.602 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     -66.543 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.530 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f3 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.509 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.456 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.369 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     -66.340 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f4 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.309 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.289 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.197 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     -66.153 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f5 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.124 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.036 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     -65.974 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -65.951 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f6 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -65.921 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -65.898 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -65.881 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f7 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -65.856 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+      +0.000 ms  C  ep 0x82 bulk dev  18  ok                                 len 262144
+      +0.158 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+      +0.180 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f8 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+      +0.205 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +32.863 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len 126976
+     +33.010 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +33.036 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data f9 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +33.061 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +33.309 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +33.394 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +33.413 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data fa 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +33.436 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +33.523 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +33.602 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +33.688 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len   4096
+     +33.732 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data fb 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +33.763 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +33.781 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +33.869 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +33.887 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data fc 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +33.915 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +33.954 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +33.967 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data fd 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +33.988 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +34.080 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +34.160 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +34.248 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +34.279 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data fe 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +34.310 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +34.341 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +34.360 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data ff 39 01 00 82 01 00 00 00 00 04 00 00 00 00 00
+
+Transfers around the end of the gap (data again at 12:56:01.764):
+    -600.998 ms  S  ep 0x82 bulk dev  19  EINPROGRESS (submitted)            len  65536
+    -400.897 ms  C  ep 0x82 bulk dev  19  ENOENT (cancelled by the PC)       len      0
+    -400.830 ms  S  ep 0x01 bulk dev  19  EINPROGRESS (submitted)            len     20  data 0e 00 00 00 82 01 00 00 00 00 01 00 00 00 00 00
+    -400.797 ms  C  ep 0x01 bulk dev  19  ok                                 len     20
+    -400.753 ms  S  ep 0x82 bulk dev  19  EINPROGRESS (submitted)            len  65536
+    -200.669 ms  C  ep 0x82 bulk dev  19  ENOENT (cancelled by the PC)       len      0
+    -200.603 ms  S  ep 0x01 bulk dev  19  EINPROGRESS (submitted)            len     20  data 0f 00 00 00 82 01 00 00 00 00 01 00 00 00 00 00
+    -200.571 ms  C  ep 0x01 bulk dev  19  ok                                 len     20
+    -200.531 ms  S  ep 0x82 bulk dev  19  EINPROGRESS (submitted)            len  65536
+      -0.427 ms  C  ep 0x82 bulk dev  19  ENOENT (cancelled by the PC)       len      0
+      -0.213 ms  S  ep 0x02 bulk dev  19  EINPROGRESS (submitted)            len   4096  data 41 55 32 46 54 36 30 31 01 00 02 00 00 10 00 00
+      -0.158 ms  C  ep 0x02 bulk dev  19  ok                                 len   4096
+      -0.094 ms  S  ep 0x01 bulk dev  19  EINPROGRESS (submitted)            len     20  data 10 00 00 00 82 01 00 00 00 10 00 00 00 00 00 00
+      -0.065 ms  C  ep 0x01 bulk dev  19  ok                                 len     20
+      -0.036 ms  S  ep 0x82 bulk dev  19  EINPROGRESS (submitted)            len   4096
+      +0.000 ms  C  ep 0x82 bulk dev  19  ok                                 len   4096  data 41 55 32 46 54 36 30 31 01 00 03 00 00 10 00 00
+     +50.431 ms  S  ep 0x80 ctrl dev  19  EINPROGRESS (submitted)            len      4
+     +50.675 ms  C  ep 0x80 ctrl dev  19  ok                                 len      4  data 00 02 17 02
+     +50.702 ms  S  ep 0x80 ctrl dev  19  EINPROGRESS (submitted)            len      4
+     +50.829 ms  C  ep 0x80 ctrl dev  19  ok                                 len      4  data 04 03 09 04
+     +50.850 ms  S  ep 0x80 ctrl dev  19  EINPROGRESS (submitted)            len    255
+
+Dantagger USB trace within 2 s of the gap's start (638 events; the last 60):
+   +1636.277 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.527943 2026-12-15 12:52:00.527943 C 2 FT_TIMEOUT 0 262144
+   +1636.343 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528009 2026-12-15 12:52:00.528009 S 2 FT_STATUS_24 0 262144
+   +1636.493 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528159 2026-12-15 12:52:00.528159 C 3 FT_TIMEOUT 0 262144
+   +1636.655 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528321 2026-12-15 12:52:00.528321 S 3 FT_STATUS_24 0 262144
+   +1636.674 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528340 2026-12-15 12:52:00.528340 C 4 FT_TIMEOUT 0 262144
+   +1636.830 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528496 2026-12-15 12:52:00.528496 C 5 FT_TIMEOUT 0 262144
+   +1636.830 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528496 2026-12-15 12:52:00.528496 S 4 FT_STATUS_24 0 262144
+   +1636.898 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528564 2026-12-15 12:52:00.528564 S 5 FT_STATUS_24 0 262144
+   +1637.052 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528718 2026-12-15 12:52:00.528718 C 6 FT_TIMEOUT 0 262144
+   +1637.253 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528919 2026-12-15 12:52:00.528919 C 7 FT_TIMEOUT 0 262144
+   +1637.253 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528919 2026-12-15 12:52:00.528919 S 6 FT_STATUS_24 0 262144
+   +1637.327 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.528993 2026-12-15 12:52:00.528993 S 7 FT_STATUS_24 0 262144
+   +1703.466 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.595132 2026-12-15 12:52:00.595132 C 0 FT_TIMEOUT 0 262144
+   +1703.659 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.595325 2026-12-15 12:52:00.595325 S 0 FT_STATUS_24 0 262144
+   +1736.286 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.627952 2026-12-15 12:52:00.627952 C 1 FT_TIMEOUT 0 262144
+   +1736.456 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628122 2026-12-15 12:52:00.628122 S 1 FT_STATUS_24 0 262144
+   +1736.462 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628128 2026-12-15 12:52:00.628128 C 2 FT_TIMEOUT 0 262144
+   +1736.518 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628184 2026-12-15 12:52:00.628184 S 2 FT_STATUS_24 0 262144
+   +1736.659 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628325 2026-12-15 12:52:00.628325 C 3 FT_TIMEOUT 0 262144
+   +1736.816 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628482 2026-12-15 12:52:00.628482 S 3 FT_STATUS_24 0 262144
+   +1736.817 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628483 2026-12-15 12:52:00.628483 C 4 FT_TIMEOUT 0 262144
+   +1736.990 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628656 2026-12-15 12:52:00.628656 S 4 FT_STATUS_24 0 262144
+   +1736.991 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628657 2026-12-15 12:52:00.628657 C 5 FT_TIMEOUT 0 262144
+   +1737.066 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628732 2026-12-15 12:52:00.628732 S 5 FT_STATUS_24 0 262144
+   +1737.210 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.628876 2026-12-15 12:52:00.628876 C 6 FT_TIMEOUT 0 262144
+   +1737.383 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.629049 2026-12-15 12:52:00.629049 S 6 FT_STATUS_24 0 262144
+   +1737.384 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.629050 2026-12-15 12:52:00.629050 C 7 FT_TIMEOUT 0 262144
+   +1737.451 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.629117 2026-12-15 12:52:00.629117 S 7 FT_STATUS_24 0 262144
+   +1803.762 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.695428 2026-12-15 12:52:00.695428 C 0 FT_TIMEOUT 0 262144
+   +1803.848 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.695514 2026-12-15 12:52:00.695514 S 0 FT_STATUS_24 0 262144
+   +1836.554 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728220 2026-12-15 12:52:00.728220 C 1 FT_TIMEOUT 0 262144
+   +1836.733 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728399 2026-12-15 12:52:00.728399 S 1 FT_STATUS_24 0 262144
+   +1836.739 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728405 2026-12-15 12:52:00.728405 C 2 FT_TIMEOUT 0 262144
+   +1836.927 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728593 2026-12-15 12:52:00.728593 S 2 FT_STATUS_24 0 262144
+   +1836.928 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728594 2026-12-15 12:52:00.728594 C 3 FT_TIMEOUT 0 262144
+   +1837.109 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728775 2026-12-15 12:52:00.728775 S 3 FT_STATUS_24 0 262144
+   +1837.128 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728794 2026-12-15 12:52:00.728794 C 4 FT_TIMEOUT 0 262144
+   +1837.185 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728851 2026-12-15 12:52:00.728851 S 4 FT_STATUS_24 0 262144
+   +1837.332 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.728998 2026-12-15 12:52:00.728998 C 5 FT_TIMEOUT 0 262144
+   +1837.508 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.729174 2026-12-15 12:52:00.729174 C 6 FT_TIMEOUT 0 262144
+   +1837.508 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.729174 2026-12-15 12:52:00.729174 S 5 FT_STATUS_24 0 262144
+   +1837.661 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.729327 2026-12-15 12:52:00.729327 S 6 FT_STATUS_24 0 262144
+   +1837.683 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.729349 2026-12-15 12:52:00.729349 C 7 FT_TIMEOUT 0 262144
+   +1837.754 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.729420 2026-12-15 12:52:00.729420 S 7 FT_STATUS_24 0 262144
+   +1903.931 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.795597 2026-12-15 12:52:00.795597 C 0 FT_TIMEOUT 0 262144
+   +1904.008 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.795674 2026-12-15 12:52:00.795674 S 0 FT_STATUS_24 0 262144
+   +1936.820 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.828486 2026-12-15 12:52:00.828486 C 1 FT_TIMEOUT 0 262144
+   +1936.998 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.828664 2026-12-15 12:52:00.828664 S 1 FT_STATUS_24 0 262144
+   +1937.005 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.828671 2026-12-15 12:52:00.828671 C 2 FT_TIMEOUT 0 262144
+   +1937.060 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.828726 2026-12-15 12:52:00.828726 S 2 FT_STATUS_24 0 262144
+   +1937.192 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.828858 2026-12-15 12:52:00.828858 C 3 FT_TIMEOUT 0 262144
+   +1937.351 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829017 2026-12-15 12:52:00.829017 C 4 FT_TIMEOUT 0 262144
+   +1937.351 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829017 2026-12-15 12:52:00.829017 S 3 FT_STATUS_24 0 262144
+   +1937.493 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829159 2026-12-15 12:52:00.829159 S 4 FT_STATUS_24 0 262144
+   +1937.513 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829179 2026-12-15 12:52:00.829179 C 5 FT_TIMEOUT 0 262144
+   +1937.669 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829335 2026-12-15 12:52:00.829335 S 5 FT_STATUS_24 0 262144
+   +1937.670 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829336 2026-12-15 12:52:00.829336 C 6 FT_TIMEOUT 0 262144
+   +1937.825 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829491 2026-12-15 12:52:00.829491 C 7 FT_TIMEOUT 0 262144
+   +1937.825 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829491 2026-12-15 12:52:00.829491 S 6 FT_STATUS_24 0 262144
+   +1937.887 ms  usbtrace-20261215-125450-pid327349-2-close.txt: 1797364320.829553 2026-12-15 12:52:00.829553 S 7 FT_STATUS_24 0 262144

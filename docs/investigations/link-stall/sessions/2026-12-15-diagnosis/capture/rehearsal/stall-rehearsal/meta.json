@@ -1,0 +1,33 @@
+{
+ "serial": "000000000001",
+ "bus": 2,
+ "device_at_start": 18,
+ "speed": "5000",
+ "method": "tcpdump",
+ "command": [
+  "tcpdump",
+  "-i",
+  "usbmon2",
+  "-s",
+  "96",
+  "-U",
+  "-Z",
+  "root",
+  "-C",
+  "100",
+  "-W",
+  "20",
+  "-w",
+  "/home/qittlab/stall-rehearsal/usbmon.pcap"
+ ],
+ "snaplen": 96,
+ "file_mb": 100,
+ "files": 20,
+ "start": 1797363021.6904912,
+ "start_local": "2026-12-15 12:30:21",
+ "host": "bellamd2",
+ "kernel": "5.15.0-204-fips",
+ "end": 1797363058.534784,
+ "end_local": "2026-12-15 12:30:58",
+ "stopped_by": "Ctrl-C"
+}

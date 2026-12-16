@@ -1,5 +1,9 @@
 # Link-stall diagnosis on the lab PC (runbook for the lab PC's agent)
 
+> **Status 2026-12-16:** run once, on 2026-12-15 (results in
+> `../sessions/2026-12-15-diagnosis/`). Read `../README.md` first: it says
+> what is known now and whether this procedure still applies.
+
 Written 2026-12-14 for Dantagger 0.3.1; updated 2026-12-15 (0.3.2) after the
 first run:
 
@@ -10,7 +14,7 @@ first run:
 - the probe now asks STATUS after every step;
 - the summary counts reads D3XX ended early as data.
 
-The follow-up test is `docs/READ_MODE_TEST.md`. **If you are an agent on the lab PC
+The follow-up test is `READ_MODE_TEST.md`. **If you are an agent on the lab PC
 and the user asked you to run the stall diagnosis: read this whole file,
 then follow it step by step.** Report back as described in "What to send
 back". When something here does not match what you see, stop and tell the

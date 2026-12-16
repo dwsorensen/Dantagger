@@ -1,0 +1,31 @@
+2026-12-15 12:33:33  capturing FT601 000000000001: bus 2, device 18, 5000 Mb/s; method tcpdump; ring of 20 x 100 MB in /home/qittlab/stall-20261215-1233
+2026-12-15 12:33:33  stream as usual; after the stall: close the app, run tdcctl stall-probe, then press Ctrl-C here
+tcpdump: listening on usbmon2, link-type USB_LINUX_MMAPPED (USB with padded Linux header), snapshot length 96 bytes
+2026-12-15 12:34:33  capturing: 0 MB on disk
+2026-12-15 12:35:33  capturing: 1 MB on disk
+2026-12-15 12:36:33  capturing: 2 MB on disk
+2026-12-15 12:37:33  capturing: 4 MB on disk
+2026-12-15 12:38:33  capturing: 5 MB on disk
+2026-12-15 12:39:33  capturing: 7 MB on disk
+2026-12-15 12:40:33  capturing: 9 MB on disk
+2026-12-15 12:41:33  capturing: 10 MB on disk
+2026-12-15 12:42:33  capturing: 12 MB on disk
+2026-12-15 12:43:33  capturing: 14 MB on disk
+2026-12-15 12:44:33  capturing: 15 MB on disk
+2026-12-15 12:45:33  capturing: 17 MB on disk
+2026-12-15 12:46:33  capturing: 19 MB on disk
+2026-12-15 12:47:33  capturing: 20 MB on disk
+2026-12-15 12:48:33  capturing: 22 MB on disk
+2026-12-15 12:49:33  capturing: 23 MB on disk
+2026-12-15 12:50:33  capturing: 25 MB on disk
+2026-12-15 12:51:33  capturing: 27 MB on disk
+2026-12-15 12:52:33  capturing: 27 MB on disk
+2026-12-15 12:53:33  capturing: 27 MB on disk
+2026-12-15 12:54:33  capturing: 27 MB on disk
+2026-12-15 12:55:33  capturing: 27 MB on disk
+2026-12-15 12:55:58  FT601 USB state changed: 2 18 5000 -> absent
+2026-12-15 12:55:58  FT601 USB state changed: absent -> 2 19 5000
+323506 packets captured
+323506 packets received by filter
+0 packets dropped by kernel
+2026-12-15 12:56:24  capture stopped; files in /home/qittlab/stall-20261215-1233. Next: python3 tools/usb_capture_summary.py /home/qittlab/stall-20261215-1233

@@ -1,0 +1,25 @@
+2026-12-15 12:27:08.629  REHEARSAL (the link must be healthy and idle)
+2026-12-15 12:27:08.629  open the FT601
+2026-12-15 12:27:08.641    opened: FT601 000000000001 at USB 2-17, 5000 Mb/s, FIFO clock 50 MHz
+2026-12-15 12:27:08.642    STATUS before any step: STATUS answered (OK, design 0x54440006)
+2026-12-15 12:27:08.642  step 1: reopen and listen (nothing sent)
+2026-12-15 12:27:08.703    reopened: FT601 000000000001 at USB 2-17, 5000 Mb/s, FIFO clock 50 MHz
+2026-12-15 12:27:09.304    listened 0.5 s: 0 bytes
+2026-12-15 12:27:09.305    STATUS after step 1: STATUS answered (OK, design 0x54440006)
+2026-12-15 12:27:09.305  step 2: cancel the PC's outstanding reads (FT_AbortPipe 0x82), listen
+2026-12-15 12:27:09.805    FT_AbortPipe(0x82): FT_OK
+2026-12-15 12:27:10.406    listened 0.5 s: 0 bytes
+2026-12-15 12:27:10.406    STATUS after step 2: STATUS answered (OK, design 0x54440006)
+2026-12-15 12:27:10.406  step 3: flush the FT601's IN pipe (FT_FlushPipe 0x82, a request to the chip), listen
+2026-12-15 12:27:10.407    FT_FlushPipe(0x82): FT_OK
+2026-12-15 12:27:11.008    listened 0.5 s: 0 bytes
+2026-12-15 12:27:11.009    STATUS after step 3: STATUS answered (OK, design 0x54440006)
+2026-12-15 12:27:11.009  step 4: USB port reset from the PC (USBDEVFS_RESET), reopen, listen
+2026-12-15 12:27:12.273    USBDEVFS_RESET on /dev/bus/usb/002/017 (2-17): ok; reopened: FT601 000000000001 at USB 2-17, 5000 Mb/s, FIFO clock 50 MHz
+2026-12-15 12:27:12.874    listened 0.5 s: 0 bytes
+2026-12-15 12:27:12.874    STATUS after step 4: STATUS answered (OK, design 0x54440006)
+2026-12-15 12:27:12.874  step 5: RESET_USB (the FPGA pulses the FT601's reset pin), reopen, listen
+2026-12-15 12:27:13.734    RESET_USB sent; the FT601 came back on USB after 0.5 s; reopened: FT601 000000000001 at USB 2-18, 5000 Mb/s, FIFO clock 50 MHz
+2026-12-15 12:27:14.335    listened 0.5 s: 0 bytes
+2026-12-15 12:27:14.335    STATUS after step 5: STATUS answered (OK, design 0x54440006)
+2026-12-15 12:27:14.335  REHEARSAL PASS: every step worked on a healthy link and STATUS answered after each one: the probe is ready for a stall

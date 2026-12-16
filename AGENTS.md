@@ -5,6 +5,10 @@ Last updated: 2026-12-16
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
 
+**Working on the link stall (the board freezes, the FT601 stops sending)?**
+Start with `docs/investigations/link-stall/README.md`: the whole
+investigation, its evidence and its rules are there.
+
 ## What this is
 
 The library for the TDC board (Alchitry Au V2 + Ft+ FT601 + comparator board +
@@ -27,66 +31,34 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## User instructions
 
-- 2026-12-16 (lab PC): **the user overrode `docs/READ_MODE_TEST.md`**: "I
-  just want to try running it in stress and nocancel mode and see visually if
-  there's a difference. We don't need 6GB logs." So no usbmon capture and no
-  30 / 60 min schedule; kept: `read-test`, `DANTAGGER_NO_AUTO_USB_RESET=1`,
-  the app trace, the probe on each freeze, status before/after. Found:
-  **nocancel hangs in `begin_pipelined_reads`** (`FT_ReadPipeAsync` blocked
-  in D3XX's `acquire_pipe_slot`: fewer D3XX slots than 64 reads, none freed
-  with timeout 0 on an idle board), so it needs a fix before its run; D3XX
-  ignored stress's 10 ms timeout (~81 ms). **Stress run 1: no stall in ~33
-  min** at the 12-15 rate (3.98 MB/s) with 8.4x the part-filled endings
-  (276.7/s) and 11x the empty ones: **read endings are not the trigger.**
-  **Stress run 2 froze at 1065.3 s** (as default does) with 63-64 of 64
-  reads waiting, so queue depth is not it either: **the PC's read pattern is
-  not the trigger.** The probe recovered at step 2 (FT_AbortPipe; a fresh
-  reopen at step 1 did not). First FPGA near-miss on record: an 8.03 ms
-  self-ending wait for the FT601 during run 2 (2.36 µs before). Report:
-  `docs/lab/2026-12-16-readmode/STRESS-2-REPORT.md`.
-  Notes and files:
-  **`docs/lab/2026-12-16-readmode/`**; the 12-15 diagnosis report:
-  `docs/lab/2026-12-15-stall-diagnosis/`. The user will continue (push,
-  debug) on another computer.
-- 2026-12-15 (TDC_Firmware): after the lab PC diagnosis (stall = the FT601's
-  IN read session stuck, cleared by FT_AbortPipe), "update dantagger to just
-  do the stress test and the no-cancel run to see if that is it. I don't
-  want to implement auto-recovery yet ... Write agent instructions just like
-  last time ... Push when done." Done in 0.3.2:
-  - `DANTAGGER_READ_MODE=default|stress|nocancel` (`host/src/read_mode.*`,
-    applied in `D3xxTransport::begin_pipelined_reads`; default unchanged);
-  - `tdcctl read-test`;
-  - read statistics in `count`/`stream` and the trace;
-  - the probe asks STATUS after each step;
-  - the summary counts early-ended reads with bytes as data and reports
-    read endings;
-  - the capture makes a user-owned `trace/`;
-  - the runbook **`docs/READ_MODE_TEST.md`**.
-
-  **No automatic recovery** (user's decision): a stall still fails the run
-  as before. **An agent on the lab PC asked to run the read-mode test: read
-  `docs/READ_MODE_TEST.md` and follow it.** Not yet run on the board; the
-  D3XX behaviour of the modes (pipe timeout honoured or not, polling) is
-  measured by its step 2.
-- 2026-12-14 (TDC_Firmware): release 6 "DOES NOT STOP THE FREEZING" (lab
-  PC, ~5 min into streaming). Plan A+B approved: "Yes, the lab PC has sudo.
-  Write instruction for the lab PC's agent. Get to it! Push! I should be able
-  to pull this on the lab computer and have an agent run it and know what is
-  happening." Done in 0.3.1:
-  - `tdcctl stall-probe` (`host/src/stall_probe.cpp`, ladder: reopen /
-    `FT_AbortPipe` / `FT_FlushPipe` / USB port reset / RESET_USB;
-    `--rehearse`);
-  - `DANTAGGER_USB_TRACE` (`host/src/usb_trace.cpp`, hooks in
-    `d3xx_transport.cpp`);
-  - `DANTAGGER_NO_AUTO_USB_RESET`;
-  - `tools/usb_capture.py` (usbmon, needs sudo) and
-    `tools/usb_capture_summary.py` (tests `tests/test_usb_capture.py`);
-  - the runbook **`docs/STALL_DIAGNOSIS.md`**.
-
-  **An agent on the lab PC asked to run the stall diagnosis: read
-  `docs/STALL_DIAGNOSIS.md` and follow it.** Nothing here has run on the
-  board or under sudo yet: the board is on the lab PC, and this machine has
-  no passwordless sudo.
+- 2026-12-14 .. 2026-12-16 (TDC_Firmware and the lab PC): **the link stall
+  (the board freezes).** Everything about it (facts, every freeze, what is
+  ruled out, open questions, evidence, tools, rules) is in
+  **`docs/investigations/link-stall/README.md`**. Read it before any work
+  on the stall, and keep it current (user, 2026-12-16: "I want to be able to
+  launch an agent in Dantagger and have it have all the context for this
+  exploration"). The user's words and decisions on the way:
+  - 12-14: Release 6 "DOES NOT STOP THE FREEZING". Plan A+B: "Write
+    instruction for the lab PC's agent. Get to it! Push! I should be able
+    to pull this on the lab computer and have an agent run it and know what
+    is happening." Done in 0.3.1:
+    - `tdcctl stall-probe`;
+    - `DANTAGGER_USB_TRACE` and `DANTAGGER_NO_AUTO_USB_RESET`;
+    - `tools/usb_capture*.py`;
+    - runbook `docs/investigations/link-stall/runbooks/STALL_DIAGNOSIS.md`.
+  - 12-15: "update dantagger to just do the stress test and the no-cancel
+    run to see if that is it. **I don't want to implement auto-recovery
+    yet** ... Write agent instructions just like last time ... Push when
+    done." Done in 0.3.2:
+    - `DANTAGGER_READ_MODE`;
+    - `tdcctl read-test`;
+    - runbook `runbooks/READ_MODE_TEST.md`.
+  - 12-16 (lab PC): the user cut the read-mode runbook down: "I just want to
+    try running it in stress and nocancel mode and see visually if there's
+    a difference. We don't need 6GB logs." Result: the PC's read pattern is
+    not the trigger. FT_AbortPipe recovers a freeze (2/2).
+  - 12-16: restructured the record into `docs/investigations/link-stall/`
+    (user: "go ahead and restructure it ... push to remote").
 - 2026-12-14 (TDC_Firmware): "Please copy the ftcfg into Dantagger and update
   it to support 50 MHz. Please make the change, config the chip, confirm it,
   then report back". Done: `host/src/ftcfg_main.cpp` from Test_project
@@ -632,122 +604,5 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## Change log
 
-- 2026-10-22: Survey and plan; user answers. Repository created; both
-  projects copied (hashes), FakeFpga merged, core ported to both releases,
-  decoder budget, settings policy, no-reset-on-open, window-gap fix (with
-  test), file backend + recorder (with tests), measurement diagnostics, the
-  new app (docking, six panel types, setup pages, shared persistent channel
-  settings, saved streams, self-test), docs. All tests pass. First commit.
-- 2026-10-22: App icon from `icon.png` (embedded by build.py; all windows).
-  Y axes with a 5 % margin around the data; calibration plot no longer capped.
-- 2026-10-22: Receive / decode / engine threads (board: 23.35 M tags/s, 0
-  dropped); `Session::stream_batches`; thread names; TSan clean.
-- 2026-10-22: Release 2 calibrated at 250 MHz DDR on the board (user's app
-  session, 12:50). FPGA overflows under a saturated PC: more USB transfers in
-  flight and a larger library queue; `tools/usb_bench.cpp`.
-- 2026-10-22: Release 2 default frame 24 + 18 (user); setup follows the last
-  calibration's divider and SDR/DDR; one state file per release; app manual
-  GPX2 inputs default to 24 + 18; tests (policy cases, 6-bit override cases,
-  fallback survives power cycles and a release-1 session); the tdcctl part
-  of the procedure rehearsed on the simulated FPGA; `docs/HARDWARE_TEST_R2.md`.
-- 2026-10-22: Release 3 host support: compact records (protocol, session
-  expansion, FakeFpga packer, decoder margin, sidecar keys, backend policy,
-  tdcctl `--compact`, usb_bench `--format`, app records line, rtl_frames,
-  tests); release 3 shares release 2's state file.
-- 2026-10-22: 2D histogram zoom (drag a rectangle: bin widths and STOP
-  delays, same bin counts; Back / Reset zoom); self-test step with a
-  simulated drag.
-- 2026-10-23: Release 3 verified and packaged in TDC_Firmware (build, full
-  bench, rtl_frames cross-check, mutation 67/67; `releases/release-3/`);
-  hardware procedure TDC_Firmware `project_1/README_HW_TEST_R3.md`.
-- 2026-10-26: `artifacts/`: an interactive explainer of the firmware and
-  host (index, fpga, host, formats pages + shared.css/js; Intuition /
-  Mechanism / Exact detail levels; published as one claude.ai artifact).
-  User asked for it after an FPGA-side measurement feasibility sweep
-  (verdict: feasible except full-resolution 2D histograms; not pursued).
-- 2026-11-05: SDE venv switch now points here; `SDE/Dantagger` removed
-  (trashed), user request.
-- 2026-11-06: SDE venv switch uninstalled (Swabian is the default again),
-  user request.
-- 2026-11-16: GitHub remote added (dwsorensen/Dantagger), branch renamed
-  to `main`, first push (user request). `artifacts/.check/` (browser
-  profile from the page checks) is ignored.
-- 2026-11-16: Coincidences: `Coincidence` / `Coincidences` virtual channels
-  in the core, Python (Swabian API, oracle-checked) and the app's Countrate
-  panel ("Add coincidence countrate", accidental estimate, right-hand axis,
-  CSV, session); `Panel::make(dt::Tagger&)`; tests (C++, Python reference
-  and oracle, self-test steps); benchmark line. README stale switch note fixed.
-- 2026-12-03: Pulse-width mode (GPX2 CHANNEL_COMBINE 2; no firmware change):
-  core (naming helpers, decoder hold and late count, backends, Tagger,
-  PulseWidth, recorder/file sidecar keys), FakeFpga hold model, Python
-  (`setPulseWidthMode`, channels -1/-2, `PulseWidth`, "late" banner), app
-  (TDC page switch, manual "Pulse width", channel labels, Pulse width panel,
-  simulated pulses, self-test steps), tests (C++, `tests/test_pulse_width.py`),
-  README, provenance. Falling-edge banner renamed ("NEED PULSE-WIDTH MODE").
-- 2026-12-03: Closing a measurement forgets it (session written at once,
-  window layout cleared, number reused with a fresh internal key, stale
-  panel layouts purged at startup); hysteresis is a slider in mV (log scale
-  in Ω, rheostat steps, applied on release) in the channel table and the
-  scan page. Self-test steps 31-32 (33 steps PASS).
-- 2026-12-07: Pulse-width mode, closing forgets and the hysteresis slider
-  committed on `pulse-width-mode`, merged into `main` and pushed (user request).
-- 2026-12-08: Countrate tiles show the rate over the last second (user
-  request); committed on `countrate-last-second`, merged into `main` and pushed.
-- 2026-12-08: Event log to a file and the saved comparator applied at a
-  measurement's start (user requests); committed on `event-log-comparator`,
-  merged into `main` and pushed.
-- 2026-12-08: Countrate tiles show only the current rate (no total counts,
-  avg or spread; user request); branch `countrate-tiles-rate-only`, merged
-  into `main` and pushed.
-- 2026-12-08: Better error reporting (user request, after a board hang that
-  only a Ft+ USB replug cured): timeout messages say what arrived while
-  waiting, a failed run keeps its own failure, connect notes. Host tests 177
-  PASS, core 4,494,003 checks PASS (new ~10 s failure-report case), app
-  self-test 34 steps PASS, Python `test_fpga_sim.py` PASS. Not committed.
-- 2026-12-08: TDC firmware release 4 (link-stall record) support: host tests
-  182 PASS, core 4,494,015 checks PASS (one run under XSim load failed the
-  load-sensitive "recorder joined mid-run" check, 588 < 4727/4; PASS on an
-  idle CPU), app self-test 34 steps PASS (step 0 now expects "Release 4"
-  for the simulated FPGA), Python `test_fpga_sim.py` 5 PASS. Not committed.
-- 2026-12-09: Library split (user request; branch `library-split` from
-  `main`): `libdantagger.so` with soname by minor version, `build.py
-  --install/--uninstall` (headers, `dantagger.pc`, tdcctl), `core/version.*`,
-  pip packaging of `python/` against the installed library (no Python
-  installed by default), `RateMonitor` and the simulated signals moved into
-  the core, `TdcBackend::list_serials()`, tests on an installed package. The
-  app, `icon.png` and the GUI third-party code moved to Dantagger-App with
-  their history (pushed). README, provenance, the release-2 procedure note.
-- 2026-12-09: `library-split` merged into `main` and pushed (user request).
-- 2026-12-10: TDC firmware release 5 support (STOP through a stall,
-  RESET_USB, fields 118-124), backwards compatible with releases 1-4;
-  automatic RESET_USB when the board is silent on open; `tdcctl reset-usb`;
-  library 0.2.0. Tests above. `rtl_frames` expects release 5 frames.
-- 2026-12-11: TDC firmware release 6 support (FT601 bus at 50 MHz): design
-  0x54440006, 20 ns FT cycles, FT601 at 66.67 or 50 MHz accepted and shown,
-  clock pairing named in silent-board errors; release-5/6 stall wording
-  fixed; library 0.3.0. `rtl_frames` expects release 6 frames.
-- 2026-12-14: `ftcfg` (FT601 configuration tool, from Test_project) with
-  50 MHz for TDC firmware release 6; its tests; installed with `tdcctl`; the
-  clock note names it. FT601 on the board set to 50 MHz with it.
-- 2026-12-14: 0.3.1, link-stall diagnosis:
-  - `tdcctl stall-probe`;
-  - the `DANTAGGER_USB_TRACE` transfer trace;
-  - `DANTAGGER_NO_AUTO_USB_RESET`;
-  - `tools/usb_capture.py` and `tools/usb_capture_summary.py`;
-  - the lab PC runbook `docs/STALL_DIAGNOSIS.md`.
-
-  Tests: host 239 checks (stall-probe ladder and rehearsal against a fake
-  link, trace ring and gap dumps); `tests/test_usb_capture.py` 8 (synthetic
-  pcap 64/48-byte headers and text captures, the PC kept asking or stopped
-  asking, EPIPE, idle gap against stall gap, `--at`, trace merge, capture
-  dry runs). Not yet run on the board.
-- 2026-12-15: 0.3.2, read-mode test of the stall trigger:
-  - `DANTAGGER_READ_MODE` with `stress` / `nocancel`;
-  - `tdcctl read-test`;
-  - `ReadStats`;
-  - the probe asks STATUS after each step;
-  - summary fixes, checked against the real lab capture: stall dated
-    12:51:59.593 for 228.2 s, no false gaps, control-endpoint EPIPEs at open
-    no longer reported as errors;
-  - the capture's `trace/` is user-owned;
-  - `docs/READ_MODE_TEST.md`.
+In `docs/AGENTS_CHANGELOG.md` (moved out 2026-12-16 to keep this file
+short). Add a dated line there with every change.

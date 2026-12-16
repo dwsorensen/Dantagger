@@ -1,0 +1,15 @@
+Connected to FT601 000000000001 (USB 5000 Mb/s, FT601 FIFO clock 50 MHz); TDC firmware 0x54440006 (release 6: release 5 with the FT601 bus at 50 MHz, LCLKIN up to 250 MHz, SDR/DDR, compact records, link-stall record, RESET_USB)
+STATUS: OK
+  comparator ch1: threshold -0.1004 V (code 0), hysteresis 2575 ohm (wiper 128)
+  comparator ch2: threshold -0.1004 V (code 0), hysteresis 2575 ohm (wiper 128)
+  comparator ch3: threshold -0.1004 V (code 0), hysteresis 2575 ohm (wiper 128)
+  comparator ch4: threshold -0.1004 V (code 0), hysteresis 2575 ohm (wiper 128)
+  LED1: off   LED2: off
+  devices: DAC OK, MCP23S08 OK, U3 OK, U8 OK, AW2013 OK, TMP117 OK
+  temperature: 30.211 C (TMP117 ID 0x0117, polls 289 ok / 0 failed)
+  GPX2: not configured; PARITY pin 0 (readback parity 0, agrees); INTERRUPT high
+    written:  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+    readback: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  LVDS: LCLKIN off (high impedance) (divider 0: 250.00 MHz), bit phase 0, sampling phase 0 (0 ps); MMCM locked, IDELAYCTRL ready; no capture format
+  run: stopped, records 0 in 0 frames, events 0, dropped 0, FIFO max 0
+  link stalls: none since the FPGA was configured (longest TXE wait 0.000 ms)

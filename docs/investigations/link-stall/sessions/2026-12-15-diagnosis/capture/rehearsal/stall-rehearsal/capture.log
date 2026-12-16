@@ -1,0 +1,7 @@
+2026-12-15 12:30:21  capturing FT601 000000000001: bus 2, device 18, 5000 Mb/s; method tcpdump; ring of 20 x 100 MB in /home/qittlab/stall-rehearsal
+2026-12-15 12:30:21  stream as usual; after the stall: close the app, run tdcctl stall-probe, then press Ctrl-C here
+tcpdump: listening on usbmon2, link-type USB_LINUX_MMAPPED (USB with padded Linux header), snapshot length 96 bytes
+768 packets captured
+768 packets received by filter
+0 packets dropped by kernel
+2026-12-15 12:30:58  capture stopped; files in /home/qittlab/stall-rehearsal. Next: python3 tools/usb_capture_summary.py /home/qittlab/stall-rehearsal

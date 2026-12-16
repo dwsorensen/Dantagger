@@ -1,0 +1,129 @@
+usb_capture_summary: /home/qittlab/stall-rehearsal (1 capture file(s) read)
+Capture: 12:30:21.790 .. 12:30:30.885 (9.1 s), 768 usbmon events, 762 of them the FT601's (bus 2, device number(s) 18)
+Capture settings: method tcpdump, FT601 000000000001 at 5000 Mb/s, bellamd2
+
+Per endpoint (S = submitted by the PC, C = completed):
+  ep 0x01 bulk  submitted 175, completed 175, 0.0 MB; endings: ok x175
+  ep 0x02 bulk  submitted 8, completed 8, 0.0 MB; endings: ok x8
+  ep 0x80 ctrl  submitted 24, completed 24, 0.0 MB; endings: ok x18, EPIPE (endpoint halted: the device answered STALL) x6
+  ep 0x82 bulk  submitted 174, completed 174, 0.6 MB; endings: ENOENT (cancelled by the PC) x165, ok x9
+
+USB ERRORS (6):
+  12:30:28.717      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:30:28.717      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:30:28.717      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:30:28.718      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:30:28.718      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+  12:30:28.718      +0.000 ms  C  ep 0x80 ctrl dev  18  EPIPE (endpoint halted: the device answered STALL) len      0
+
+Data from the FT601 (ep 0x82): 0.6 MB in 9 transfers, 12:30:28.771 .. 12:30:30.885
+Gaps of 1 s or more in data from the FT601, longest first (idle time between measurements is a gap too; the stall is picked below):
+  12:30:28.846 .. 12:30:30.049     1.2 s, the PC asking 100 % of it
+
+THE STALL: from 12:30:28.846 (the last data from the FT601) for 1.2 s; the longest gap in which the PC kept asking for data (--at HH:MM:SS or --trace picks another)
+  reads the PC had waiting on 0x82 when the data stopped: 7
+  the PC had at least one read waiting for 100 % of the gap
+  during the gap: 96 reads submitted on 0x82; reads ended: ENOENT (cancelled by the PC) len 0 x55, ENOENT (cancelled by the PC) len 4096 x17, ENOENT (cancelled by the PC) len 258048 x9, ENOENT (cancelled by the PC) len 126976 x8, ENOENT (cancelled by the PC) len 131072 x4, ENOENT (cancelled by the PC) len 253952 x2
+  PC-to-FT601 transfers on 0x02 (commands) completed during the gap: none
+  other endpoints during the gap: ep 0x01 bulk C x96, ep 0x01 bulk S x96
+  FT601 USB state (devices.log) around the gap: 12:30:51.852 bus 2 device 18
+  the last data before the gap: 12:30:28.846, 262144 bytes, first bytes (not captured)
+
+WHAT IT SAYS:
+  The PC kept asking for data: 7 read(s) waiting when the data stopped, 96 more submitted during the gap, at least one waiting 100 % of the time, 95 ended by the PC (FTDI's library ends idle reads every ~100 ms). The FT601 answered none of them with data, so the PC side was not what stopped. The stuck part is the FT601 (or the FPGA not giving it data: the FPGA's stall record says which).
+
+Transfers around the start of the gap (time relative to the last data):
+     -74.693 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len   4096
+     -74.659 ms  C  ep 0x82 bulk dev  18  ok                                 len   4096  data 41 55 32 46 54 36 30 31 01 00 03 00 00 10 00 00
+     -74.554 ms  S  ep 0x02 bulk dev  18  EINPROGRESS (submitted)            len   4096  data 41 55 32 46 54 36 30 31 01 00 02 00 00 10 00 00
+     -74.508 ms  C  ep 0x02 bulk dev  18  ok                                 len   4096
+     -74.449 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 09 00 00 00 82 01 00 00 00 10 00 00 00 00 00 00
+     -74.418 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -74.391 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len   4096
+     -74.358 ms  C  ep 0x82 bulk dev  18  ok                                 len   4096  data 41 55 32 46 54 36 30 31 01 00 03 00 00 10 00 00
+     -74.276 ms  S  ep 0x02 bulk dev  18  EINPROGRESS (submitted)            len   4096  data 41 55 32 46 54 36 30 31 01 00 02 00 00 10 00 00
+     -74.229 ms  C  ep 0x02 bulk dev  18  ok                                 len   4096
+     -74.169 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 0a 00 00 00 82 01 00 00 00 10 00 00 00 00 00 00
+     -74.141 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -74.111 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len   4096
+     -74.077 ms  C  ep 0x82 bulk dev  18  ok                                 len   4096  data 41 55 32 46 54 36 30 31 01 00 03 00 00 10 00 00
+     -66.909 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.863 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 0b 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.825 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.812 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.790 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 0c 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.763 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.739 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.721 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 0d 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.700 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.671 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.653 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 0e 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.632 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.605 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.585 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 0f 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.564 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.536 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.524 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 10 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.504 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.474 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.457 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 11 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.434 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.398 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.379 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 12 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.357 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.220 ms  S  ep 0x02 bulk dev  18  EINPROGRESS (submitted)            len   4096  data 41 55 32 46 54 36 30 31 01 00 02 00 00 10 00 00
+     -66.170 ms  C  ep 0x02 bulk dev  18  ok                                 len   4096
+      +0.000 ms  C  ep 0x82 bulk dev  18  ok                                 len 262144
+      +0.407 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+      +0.442 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 13 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+      +0.480 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +33.256 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len 126976
+     +33.400 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +33.480 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +33.540 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +33.561 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 14 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +33.584 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +33.674 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len   4096
+     +33.752 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +33.832 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +33.928 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     +33.992 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +34.022 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 15 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +34.052 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +34.077 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +34.099 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 16 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +34.121 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +34.150 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +34.168 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 17 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +34.195 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +34.240 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +34.259 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 18 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +34.282 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +34.305 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +34.325 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 19 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     +34.349 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +34.377 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     +34.397 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 1a 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+
+Transfers around the end of the gap (data again at 12:30:30.049):
+     -66.483 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.465 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 6f 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.444 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.356 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     -66.278 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.193 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     -66.172 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 70 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -66.144 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -66.126 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -66.040 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len      0
+     -65.974 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 71 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -65.945 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     -65.922 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+     -65.907 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 72 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+     -65.886 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+      +0.000 ms  C  ep 0x82 bulk dev  18  ok                                 len 262144
+      +0.151 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144
+      +0.174 ms  S  ep 0x01 bulk dev  18  EINPROGRESS (submitted)            len     20  data 73 00 00 00 82 01 00 00 00 00 04 00 00 00 00 00
+      +0.198 ms  C  ep 0x01 bulk dev  18  ok                                 len     20
+     +32.875 ms  C  ep 0x82 bulk dev  18  ENOENT (cancelled by the PC)       len 126976
+     +33.004 ms  S  ep 0x82 bulk dev  18  EINPROGRESS (submitted)            len 262144

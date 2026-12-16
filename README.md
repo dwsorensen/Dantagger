@@ -218,11 +218,11 @@ and enumerates again). Dantagger:
 
 All of it works at USB 2 (480 Mb/s) as at USB 3.
 
-### Finding which layer is stuck (`docs/STALL_DIAGNOSIS.md`)
+### Finding which layer is stuck (`docs/investigations/link-stall/runbooks/STALL_DIAGNOSIS.md`)
 
 The freeze recurs with release 6 (FT601 bus at 50 MHz), so it is not the
 FPGA's output timing. Three tools localise it from one freeze; the runbook
-`docs/STALL_DIAGNOSIS.md` says how to run them (written for an agent on the
+`docs/investigations/link-stall/runbooks/STALL_DIAGNOSIS.md` says how to run them (written for an agent on the
 lab PC):
 
 - `tdcctl stall-probe`, run while the board is still frozen, climbs a
@@ -247,7 +247,7 @@ lab PC):
   `DANTAGGER_NO_AUTO_USB_RESET=1` stops the open-time RESET_USB, so a
   reconnect cannot clear a freeze before the probe.
 
-**Read-mode test (0.3.2, `docs/READ_MODE_TEST.md`).** The first diagnosis
+**Read-mode test (0.3.2, `docs/investigations/link-stall/runbooks/READ_MODE_TEST.md`).** The first diagnosis
 (2026-12-15) found the FT601's IN read session stuck, cleared by
 FT_AbortPipe. D3XX had ended a part-filled read about 33 times a second.
 `DANTAGGER_READ_MODE` changes only how streaming reads are made, to test
