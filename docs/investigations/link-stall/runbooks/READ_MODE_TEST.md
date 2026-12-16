@@ -1,9 +1,8 @@
 # Read-mode test of the link stall (runbook for the lab PC's agent)
 
-> **Status 2026-12-16:** run on 2026-12-16 with a shorter procedure (the
-> user's choice). Results are in `../sessions/2026-12-16-readmode/`: the
-> hypothesis it tests is refuted, and `nocancel` hangs. Read `../README.md`
-> first; do not rerun this as written.
+> **Historical procedure for 0.3.2.** Stress ran on December 16 and
+> nocancel blocked before START. See [the results](../sessions/2026-12-16-readmode/).
+> Use [the four-read trial](NOCANCEL.md) for 0.3.3.
 
 Written 2026-12-15 for Dantagger 0.3.2. **If you are an agent on the lab PC
 and the user asked you to run the read-mode test: read this whole file, then

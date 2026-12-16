@@ -26,7 +26,10 @@ const char* read_mode_name(ReadMode mode) {
     }
 }
 
-unsigned read_mode_min_urb_count(ReadMode mode) { return mode == ReadMode::normal ? 0U : kModeDepth; }
+unsigned read_mode_min_urb_count(ReadMode mode) {
+    if (mode == ReadMode::nocancel) return kNocancelDepth;
+    return mode == ReadMode::stress ? kStressDepth : 0U;
+}
 
 ReadPlan plan_reads(ReadMode mode, std::size_t requested_bytes, unsigned requested_depth, unsigned urb_count,
                     std::size_t frame_bytes) {
@@ -40,13 +43,13 @@ ReadPlan plan_reads(ReadMode mode, std::size_t requested_bytes, unsigned request
         break;
     case ReadMode::stress:
         p.read_bytes = requested_bytes;
-        p.depth = std::min(kModeDepth, urb_count);
+        p.depth = std::min(kStressDepth, urb_count);
         p.pipe_timeout_ms = kStressPipeTimeoutMs;
         p.stagger_us = p.depth > 1 ? kD3xxExpiryUs / p.depth : 0;
         break;
     case ReadMode::nocancel:
         p.read_bytes = frame_bytes;
-        p.depth = std::min(kModeDepth, urb_count);
+        p.depth = std::min(kNocancelDepth, urb_count);
         p.pipe_timeout_ms = 0;
         p.poll = true;
         break;
@@ -77,7 +80,7 @@ std::string describe_read_mode(ReadMode mode, unsigned urb_count, std::size_t se
              std::to_string(p.pipe_timeout_ms) + " ms (stall trigger test: many reads ended part-filled)";
         break;
     case ReadMode::nocancel:
-        s += " (one frame each), pipe timeout 0 (none), polled (stall trigger test: no read ended part-filled)";
+        s += " (one frame each), pipe timeout 0 (none), polled";
         break;
     }
     return s;
@@ -118,6 +121,7 @@ std::string ReadStats::text() const {
                   span > 0 ? static_cast<double>(empty) / span : 0.0, static_cast<unsigned long long>(errors),
                   static_cast<unsigned long long>(aborted_at_end), static_cast<double>(bytes) / 1e6);
     std::string s = b;
+    if (cleanup_failed) s += "; USB read cleanup failed";
     if (!empty_lifetimes_ms.empty()) {
         std::snprintf(b, sizeof b, "; empty reads lived %.1f ms (median)", median_ms(empty_lifetimes_ms));
         s += b;

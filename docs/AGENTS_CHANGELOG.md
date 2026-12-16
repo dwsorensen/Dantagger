@@ -133,3 +133,13 @@ current state are in `../AGENTS.md`.
 
   This change log moved here from AGENTS.md. Message paths in `tdcctl` and
   the backend point at the new folder.
+
+- 2026-12-16: Added `docs/investigations/link-stall/astra_report.md` and
+  updated the investigation summary. Replayed the archived capture, tested
+  D3XX pipe limits offline and checked the routed TXE paths. Proposed a
+  Release 6 host comparison. No hardware session.
+
+- 2026-12-16: Dantagger 0.3.3 adds the four-read nocancel trial, checks
+  startup and idle reads, and saves a trace before the cleanup abort.
+  Added a simulated D3XX transport test and the lab PC procedure in
+  `docs/investigations/link-stall/runbooks/NOCANCEL.md`. Hardware pending.

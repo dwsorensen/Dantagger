@@ -1566,11 +1566,14 @@ void test_read_mode() {
               st.min_urb_count == 64,
           "read mode stress: 64 x 256 KiB, 10 ms, submitted 1.56 ms apart");
     const auto nc = plan_reads(ReadMode::nocancel, ask, 8, 64, 4096);
-    check(nc.read_bytes == 4096 && nc.depth == 64 && nc.pipe_timeout_ms == 0 && nc.poll && nc.stagger_us == 0 &&
-              nc.min_urb_count == 64,
-          "read mode nocancel: 64 one-frame reads, no pipe timeout, polled");
+    check(nc.read_bytes == 4096 && nc.depth == 4 && nc.pipe_timeout_ms == 0 && nc.poll && nc.stagger_us == 0 &&
+              nc.min_urb_count == 4,
+          "read mode nocancel: four one-frame reads, no pipe timeout, polled");
+    check(plan_reads(ReadMode::nocancel, ask, 8, 8, 4096).depth == 4 &&
+              plan_reads(ReadMode::nocancel, ask, 8, 2, 4096).depth == 2,
+          "nocancel stays below the SDK default eight slots and respects smaller limits");
     check(describe_read_mode(ReadMode::stress, 64, ask, 8, 4096).find("64 x 256 KiB") != std::string::npos &&
-              describe_read_mode(ReadMode::nocancel, 64, ask, 8, 4096).find("64 x 4 KiB") != std::string::npos &&
+              describe_read_mode(ReadMode::nocancel, 64, ask, 8, 4096).find("4 x 4 KiB") != std::string::npos &&
               describe_read_mode(ReadMode::normal, 8, ask, 8, 4096).find("up to 8 x 256 KiB") != std::string::npos,
           "read mode: descriptions name the reads");
     ReadStats rs;

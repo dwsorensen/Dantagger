@@ -13,14 +13,10 @@
 //   stress    64 reads of 256 KiB, submitted staggered over 100 ms so one ends
 //             about every 1.6 ms, pipe timeout 10 ms: many more part-filled
 //             reads ended early (the stall should come much sooner);
-//   nocancel  64 reads of one 4096-byte frame, pipe timeout 0 (none), polled:
-//             every read ends full when its frame arrives, so no read is ended
-//             part-filled during a run (the stall should not come).
-//
-// Whether D3XX honours the pipe timeout for overlapped reads is not known
-// (2026-09-23: 500 ms was ignored, reads still ended at ~100 ms); `tdcctl
-// read-test` measures it.  The other half of each mode (staggering, one-frame
-// reads) works either way.  This file has no D3XX dependency (unit tests).
+//   nocancel  four one-frame reads, pipe timeout 0 (none), polled so the
+//             session watchdog remains active. Verify on idle with read-test.
+// Submit-to-reap times include blocking in the SDK and time spent waiting
+// for older reads. They do not directly measure the USB timeout.
 
 #include <cstddef>
 #include <cstdint>
@@ -49,7 +45,10 @@ struct ReadPlan {
     unsigned min_urb_count{0};        // bURBCount needed (set before FT_Create)
 };
 
-constexpr unsigned kModeDepth = 64;
+constexpr unsigned kStressDepth = 64;
+// The bundled Linux D3XX 1.1.8 uses the OUT count (default 8) for its IN
+// slot limit. With no expiry, exceeding it before START deadlocks submission.
+constexpr unsigned kNocancelDepth = 4;
 constexpr int kStressPipeTimeoutMs = 10;
 constexpr std::uint32_t kD3xxExpiryUs = 100000;   // D3XX's own end of an overlapped read (2026-09-23)
 // FTDI's documented default pipe timeout (AN_379), restored after streaming
@@ -74,6 +73,7 @@ struct ReadStats {
     std::uint64_t part{0};      // ended early with some bytes
     std::uint64_t empty{0};     // ended early with none
     std::uint64_t errors{0};
+    bool cleanup_failed{false};       // IN abort or timeout restoration failed
     std::uint64_t aborted_at_end{0};   // reads reaped after FT_AbortPipe at the end (nocancel)
     std::uint64_t bytes{0};
     double first_s{0}, last_s{0};      // steady-clock seconds of the first / last reap

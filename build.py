@@ -287,6 +287,8 @@ def main():
         tflags = [f for f in base if f != "-DNDEBUG"]
         host_t = compile_all([HOST / "tests" / "tdc_tests.cpp"], "tests_host", tflags + HOST_WARN, 1)
         link(lib + host_t, BUILD / "tdc_tests", d3xx_link)
+        nc_t = compile_all([HOST / "tests" / "nocancel_tests.cpp"], "tests_host", tflags + HOST_WARN, 1)
+        link(lib + nc_t, BUILD / "nocancel_tests", d3xx_link)
         rtl = compile_all([HOST / "tests" / "rtl_frames.cpp"], "tests_host", tflags + HOST_WARN, 1)
         link(lib + rtl, BUILD / "rtl_frames", d3xx_link)
         cfg_t = compile_all([HOST / "tests" / "ftcfg_tests.cpp"], "tests_host", tflags + HOST_WARN, 1)
@@ -294,6 +296,7 @@ def main():
         core_t = compile_all([ROOT / "tests" / "cpp" / "test_core.cpp"], "tests_core", tflags, 1)
         link(lib + core_t, BUILD / "cpp_tests", d3xx_link)
         run(BUILD / "tdc_tests")
+        run(BUILD / "nocancel_tests")
         run(BUILD / "ftcfg_tests", str(HOST / "tests" / "data" / "ft601-config-000000000001.bin"))
         run(BUILD / "cpp_tests")
 

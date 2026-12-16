@@ -8,6 +8,7 @@
 // in that directory:
 //   - once per gap, when pipelined reads have returned no bytes for 1 s after
 //     bytes had been flowing (the moment of a stall, or the end of a run);
+//   - before nocancel teardown aborts outstanding reads (may clear a stall);
 //   - when the transport is closed (the app disconnects or exits).
 // Times are wall-clock (CLOCK_REALTIME), so they line up with a usbmon
 // capture (tools/usb_capture.py).  Costs one clock read and a mutex per event.

@@ -15,13 +15,18 @@ evidence:
 3. update "Established", "Ruled out" and "Open";
 4. commit and push.
 
+**Next lab test** — follow [the 0.3.3 nocancel runbook](runbooks/NOCANCEL.md).
+First verify that four idle reads remain pending. Then run the usual
+measurement with tracing enabled. No board results yet for this version.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `README.md` | This file: the living summary |
+| [astra_report.md](astra_report.md) | Offline D3XX slot test, trace and routed timing analysis, ranked causes and a comparison of one-frame reads with and without stream mode (2026-12-16) |
 | `sessions/<date>-<what>/` | One folder per hardware session. Its `README.md` says what was run, the result and the files; the raw files sit next to it |
-| `runbooks/` | Step-by-step procedures written for the lab PC's agent: `STALL_DIAGNOSIS.md` (12-15 run), `READ_MODE_TEST.md` (12-16 run) |
+| `runbooks/` | Step-by-step procedures written for the lab PC's agent: `STALL_DIAGNOSIS.md` (12-15 run), `READ_MODE_TEST.md` (12-16 run), [NOCANCEL.md](runbooks/NOCANCEL.md) (0.3.3 trial) |
 | `firmware/` | Release 6 firmware reference, copied from TDC_Firmware (`firmware/README.md` gives the sources): protocol (stall-record fields, LEDs), the FT601 bus engine RTL, FT601 constraints, the Release 6 hardware procedure, the FT600/FT601 datasheet |
 
 ## The problem
@@ -55,10 +60,13 @@ auto-recovery yet").
    (`sessions/2026-12-10-release5/`). On 12-15 the usbmon capture shows OUT
    transfers accepted during the stall.
 3. **The PC keeps asking for data, and the FT601 sends none.**
-   - 12-15 usbmon: 7-8 reads waiting, no USB errors on the bulk endpoints
-     (`sessions/2026-12-15-diagnosis/`).
-   - 12-16 app trace: 63-64 reads waiting
-     (`sessions/2026-12-16-readmode/STRESS-2-REPORT.md`).
+   - 12-15 usbmon shows 6–8 reads outstanding in the last two seconds
+     before the last nonempty completion and 160 more submitted in the
+     next two seconds (`sessions/2026-12-15-diagnosis/`).
+   - 12-16 stress rotated 64 application slots. The bundled D3XX 1.1.8
+     assigns **eight** IN slots with these settings in an offline test.
+     The lab trace shows batches of eight. See [Astra](astra_report.md)
+     before interpreting the original stress report or rerunning nocancel.
 4. **The stuck state is in the FT601's IN (FT601→PC) read session, and the
    PC can clear it.**
    - `FT_AbortPipe(0x82)` ended the stall both times it was tried (12-15,
@@ -86,15 +94,20 @@ auto-recovery yet").
 | FT601 FIFO clock | Freezes at 66.67 MHz (Releases 3-5) and 50 MHz (Release 6) | sessions |
 | A USB hub or extender | Plugged directly into the back of the lab PC since 12-09 | `sessions/2026-12-09-release4-first-stall/notes.md` |
 | Overflow of D3XX's requested-bytes total | Passed 1, 2 and 3 x 2^32 without a freeze | `sessions/2026-12-15-diagnosis/ANALYSIS.md` |
-| **D3XX ending reads early ("part-filled" read cancellations)** | Stress mode gave 8.4x the part-filled and 11x the empty endings, and froze on the usual timescale (1 freeze in 3027 s) | `sessions/2026-12-16-readmode/` |
-| **The PC's read queue running dry / its depth** | Froze with 63-64 of 64 reads of 256 KiB waiting | `sessions/2026-12-16-readmode/STRESS-2-REPORT.md` |
+| Faster freezes predicted by a simple per-timeout model | Stress gave 8.4x the part-filled and 11x the empty endings with one freeze in 3027 s. Evidence is limited | `sessions/2026-12-16-readmode/` |
+| Sustained absence of PC reads in the 12-15 freeze | usbmon shows pending IN transfers across the stop. The effect of greater USB depth remains open | [Astra](astra_report.md) |
 | The app's process or D3XX session | A new process (probe step 1) could not get data | 12-16 probe |
 
-So the PC's read pattern does not trigger it. The trigger is unknown.
+One stress failure on the usual timescale weakens a simple per-timeout
+trigger. Whether a run without read expiries can freeze is still open.
+The [four-read trial](runbooks/NOCANCEL.md) also changes read size and
+depth, so a clean run alone cannot isolate the effect of timeout zero.
 
 ## Every freeze and test on record
 
-Time to freeze = from the run's START to the last data.
+App failure times include the two-second silence watchdog. On 12-15
+usbmon gives 1007.465 s from START submission to last nonempty completion.
+Stress depth below is the requested application depth.
 
 | Date | PC | Firmware (FT clock) | USB | Host and read mode | Result | How it ended | Session |
 |---|---|---|---|---|---|---|---|
@@ -124,21 +137,32 @@ at app start-up. The app trace shows no data gap over 11 ms in the last
 
 ## Open: what triggers it
 
-The candidates, none tested yet:
+[Astra's independent review](astra_report.md) agrees that session handling
+is the first area to test. Matching frame totals establish zero missing
+complete DATA frames at the host in both traced runs. Internal buffer
+occupancy and the precise session state at onset are inferred. Compare
+four one-frame reads with and without fixed stream mode, keeping the
+pre-run abort policy constant. A separate trial can isolate that policy.
+The earlier stress result does not establish 64 concurrent USB reads.
+
+Other possible causes include the following.
 
 1. **The FPGA's FT601 bus behaviour at the end of a frame.** The freeze
-   always starts at a frame boundary. The FT601→FPGA input hold margin is
-   only +0.051 ns (TXE_N/RXF_N and data sampled by the FPGA, unchanged by
-   Release 6). A misread TXE_N could make the FPGA write when the FT601
-   cannot take data. That is a bus-protocol violation that could wedge the
-   FT601's IN engine.
+   records show a DATA frame waiting between bursts at detection.
+   Release 6's +0.051 ns hold margin is on ft_be[1]. The worst listed
+   ft_txe hold margin is +0.499 ns, and +1.143 ns to txe_q. A physical
+   bus error remains possible. See [the routed results](astra_report.md).
    - Test: a firmware bus recorder that keeps the last N FT-bus cycles
      before a stall and reads them out (a "Release 7").
    - Firmware work is done in TDC_Firmware on the development PC, not here.
    - See `firmware/tdc_engine.sv` (TXE gate, burst, `tx_blocked`,
      `rec_*`), `firmware/top_tdc.sv`, `firmware/ft601_50mhz.xdc`.
 2. **The FT601 chip itself: its firmware revision, or a known erratum.**
-   Neither has been checked. D3XX's README (in `third_party/ftd3xx/1.1.8/`,
+   Test_project recorded Rev B. The [TN_168 review](astra_report.md)
+   found no definitive match. Test_project's September 21 inspection
+   (`results/2026-09-21-ft601-readonly/inspect.txt`) reported firmware
+   0.0.265 (0x0109). Confirm the same module is still in use.
+   D3XX's README (in `third_party/ftd3xx/1.1.8/`,
    "Data loss" row) describes a host hang that needs an abort to recover.
 3. **The lab PC's USB host controller, or link power management** (U1/U2
    on USB 3, LPM L1 on USB 2). It has only been seen on the lab PC.
@@ -156,13 +180,16 @@ instead of the run.
 - `tdcctl stall-probe`'s step-2 verdict blames "FTDI's library or the PC's
   USB stack" (`host/src/stall_probe.cpp`). The evidence (item 4 above) says
   the FT601's IN session. Reword it.
-- `DANTAGGER_READ_MODE=nocancel` hangs before streaming. D3XX holds fewer
-  async read slots per pipe than 64, and with pipe timeout 0 on an idle
-  board none ever frees: `FT_ReadPipeAsync` blocks in `acquire_pipe_slot`
-  (`sessions/2026-12-16-readmode/gdb-nocancel.txt`). It is moot now that
-  read endings are ruled out. Fix it or remove the mode.
-- D3XX ignores FT_SetPipeTimeout for async reads: 10 ms gave ~81 ms
-  (12-16 `read-test`). On 2026-09-23 it also ignored 500 ms.
+- In 0.3.2, `nocancel` tried to submit 64 reads before START and blocked
+  in `acquire_pipe_slot` with no data and no timeout to free a slot
+  (`sessions/2026-12-16-readmode/gdb-nocancel.txt`). Version 0.3.3 primes
+  four one-frame reads and reports setup failures. The two-second watchdog
+  stays active. No pre-run abort or fixed stream mode. The existing cleanup
+  abort can clear a freeze before the probe. Save the `before-abort` trace
+  and compare FPGA stall counts even if step 1 succeeds.
+- The ~81 ms stress statistic includes waiting for a slot and reaping.
+  Eight submissions take ~10.15 ms. Verify actual URB lifetimes before
+  concluding that the 10 ms timeout was ignored. See [Astra](astra_report.md).
 - `docs/PROTOCOL.md` in this repository is the Release 2 contract (stale);
   use `firmware/PROTOCOL-release6.md`.
 
@@ -174,7 +201,7 @@ instead of the run.
 | `tdcctl stall-probe` | Run during a freeze, app closed. Recovery ladder: reopen; FT_AbortPipe; FT_FlushPipe; USB port reset; RESET_USB. STATUS after each step |
 | `tdcctl read-test [S]` | How D3XX ends reads in the current read mode, board idle |
 | `tdcctl reset-usb` | RESET_USB: the FPGA pulses FT_RESET_N |
-| `DANTAGGER_USB_TRACE=DIR` | The library's FTDI calls. Dumps automatically after 1 s without data, and at close |
+| `DANTAGGER_USB_TRACE=DIR` | The library's FTDI calls. Dumps after 1 s without data, before a nocancel cleanup abort and at close |
 | `DANTAGGER_NO_AUTO_USB_RESET=1` | Stops the app's reconnect from sending RESET_USB, which would clear a freeze before it can be probed |
 | `DANTAGGER_READ_MODE=default\|stress\|nocancel` | Read pattern experiments (`host/src/read_mode.*`) |
 | `tools/usb_capture.py` | usbmon capture of the FT601's transfers. Needs sudo, which asks for a password on the lab PC, so the user starts it |

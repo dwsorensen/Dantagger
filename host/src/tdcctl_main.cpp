@@ -671,7 +671,13 @@ public:
         if (!connect(true)) return false;
         say(d3xx_->read_mode_text());
         const SessionOptions defaults;
-        const unsigned depth = d3xx_->begin_pipelined_reads(defaults.pipeline_read_bytes, defaults.pipeline_depth);
+        unsigned depth = 0;
+        try {
+            depth = d3xx_->begin_pipelined_reads(defaults.pipeline_read_bytes, defaults.pipeline_depth);
+        } catch (const std::exception& e) {
+            error(std::string("read-test: ") + e.what());
+            return false;
+        }
         if (depth == 0) {
             error("read-test: the pipelined reads did not start");
             return false;
@@ -681,12 +687,22 @@ public:
         std::vector<std::uint8_t> buffer(1U << 20U);
         std::uint64_t bytes = 0;
         const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
-        while (std::chrono::steady_clock::now() < until) bytes += d3xx_->read(buffer.data(), buffer.size(), 200).bytes;
+        std::string read_error;
+        while (std::chrono::steady_clock::now() < until) {
+            const auto io = d3xx_->read(buffer.data(), buffer.size(), 200);
+            bytes += io.bytes;
+            if (io.status == au2ft601::IoStatus::error) {
+                read_error = io.detail.empty() ? "USB read failed" : io.detail;
+                break;
+            }
+        }
         bytes += d3xx_->end_pipelined_reads().size();
         const auto& st = d3xx_->read_stats();
         say(st.text());
         if (!d3xx_->pipe_timeout_note().empty()) say("after the test: " + d3xx_->pipe_timeout_note());
         const double life = au2ft601::median_ms(st.empty_lifetimes_ms);
+        bool passed = read_error.empty() && st.errors == 0 && !st.cleanup_failed;
+        if (!read_error.empty()) error("read-test: " + read_error);
         std::string verdict;
         switch (d3xx_->read_mode()) {
         case au2ft601::ReadMode::normal:
@@ -701,12 +717,9 @@ public:
                                           fixed(life, 0) + " ms; the stress comes from the staggered submissions only";
             break;
         case au2ft601::ReadMode::nocancel:
-            verdict = st.empty == 0 && st.part == 0
-                          ? "no read ended by itself in " + fixed(seconds, 1) +
-                                " s: the pipe timeout of 0 is in effect (the waiting reads were aborted at the end, as "
-                                "designed)"
-                          : "D3XX ignored the pipe timeout of 0: idle reads still ended after about " + fixed(life, 0) +
-                                " ms; nocancel still avoids reads ended part-filled (one frame per read), not empty ones";
+            passed = passed && st.reads() == 0 && st.aborted_at_end == depth && bytes == 0;
+            verdict = passed ? "PASS, all four reads stayed pending until cleanup"
+                             : "FAIL, expected four pending reads, no early completions and successful cleanup";
             break;
         }
         say("READ TEST (" + std::string(au2ft601::read_mode_name(d3xx_->read_mode())) + "): " + verdict);
@@ -718,7 +731,7 @@ public:
             error(std::string("STATUS after the test failed: ") + e.what());
             return false;
         }
-        return true;
+        return passed;
     }
 
     int serve() {

@@ -51,12 +51,8 @@ public:
     void close() noexcept override;
     IoResult read(std::uint8_t* destination, std::size_t capacity, std::uint32_t timeout_ms) override;
     IoResult write(const std::uint8_t* source, std::size_t size, std::uint32_t timeout_ms) override;
-    // Overlapped reads (hardware findings, 2026-09-23): D3XX 1.1.8 ends each
-    // one after about 100 ms whatever the pipe timeout, returning FT_OK with
-    // the bytes that arrived or FT_TIMEOUT with none; later bytes wait in the
-    // library for the next read, so nothing is lost and order is kept.  At
-    // most bURBCount of them can be in flight: submitting one more blocks for
-    // about 100 ms, so the depth is capped at the effective URB count.
+    // A zero return permits synchronous fallback. Explicit nocancel mode
+    // throws DeviceError instead if it cannot prime the four reads.
     unsigned begin_pipelined_reads(std::size_t read_bytes, unsigned depth) override;
     std::vector<std::uint8_t> end_pipelined_reads() override;
 
@@ -89,7 +85,7 @@ private:
     struct Pipeline;
     IoResult read_pipelined(std::uint8_t* destination, std::size_t capacity, std::uint32_t timeout_ms);
 
-    void set_in_pipe_timeout(int ms);
+    bool set_in_pipe_timeout(int ms);
 
     D3xxTransportOptions options_;
     ReadMode mode_{ReadMode::normal};

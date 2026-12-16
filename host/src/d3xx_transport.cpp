@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <sstream>
@@ -105,7 +106,7 @@ void D3xxTransport::open_by_serial(const std::string& serial) {
     conf.pipe[FT_PIPE_DIR_IN].fPipeNotUsed = FALSE;
     conf.pipe[FT_PIPE_DIR_OUT].fPipeNotUsed = FALSE;
     conf.pipe[FT_PIPE_DIR_IN].dwURBBufferSize = urb;
-    // The stress and nocancel read modes keep 64 reads in flight.
+    // Request enough SDK slots for the selected plan.
     const std::uint8_t urb_count = static_cast<std::uint8_t>(
         std::max<unsigned>(options_.in_urb_count, read_mode_min_urb_count(mode_)));
     conf.pipe[FT_PIPE_DIR_IN].bURBCount = urb_count;  // < 2 selects the library default
@@ -136,6 +137,10 @@ void D3xxTransport::open_by_serial(const std::string& serial) {
             throw DeviceError("effective IN URB buffer size " + std::to_string(in.dwURBBufferSize) +
                               " differs from requested " + std::to_string(urb));
         }
+        // Also check the OUT entry (default 8) because this SDK uses it
+        // to limit IN submissions. Keep the actual pipeline below that limit.
+        if (mode_ == ReadMode::nocancel && effective.pipe[FT_PIPE_DIR_OUT].bURBCount < kNocancelDepth)
+            throw DeviceError("nocancel needs at least four D3XX slots in both direction entries");
         in_urb_count_ = in.bURBCount;
         if (urb_count >= 2 && in.bURBCount != urb_count) {
             throw DeviceError("effective IN URB count " + std::to_string(static_cast<unsigned>(in.bURBCount)) +
@@ -240,10 +245,11 @@ std::string D3xxTransport::read_mode_text() const {
     return describe_read_mode(mode_, in_urb_count_, kSessionReadBytes, kSessionDepth, kFrameSize);
 }
 
-void D3xxTransport::set_in_pipe_timeout(int ms) {
+bool D3xxTransport::set_in_pipe_timeout(int ms) {
     const FT_STATUS status = FT_SetPipeTimeout(static_cast<FT_HANDLE>(handle_), kInEndpoint, static_cast<DWORD>(ms));
     pipe_timeout_note_ = "FT_SetPipeTimeout(0x82, " + std::to_string(ms) + " ms): " + d3xx::status_name(status);
     if (trace_) trace_->record(UsbTrace::kPipeTimeout, status, 0, static_cast<std::uint32_t>(ms), 0);
+    return status == FT_OK;
 }
 
 IoResult D3xxTransport::abort_in_pipe() {
@@ -297,12 +303,14 @@ unsigned D3xxTransport::begin_pipelined_reads(std::size_t read_bytes, unsigned d
     const ReadPlan plan = plan_reads(mode_, read_bytes, depth, in_urb_count_, kFrameSize);
     depth = plan.depth;
     read_bytes = plan.read_bytes;
+    const bool nocancel = mode_ == ReadMode::nocancel;
+    if (nocancel && (!handle_ || pipeline_ || depth != kNocancelDepth))
+        throw DeviceError("nocancel cannot start four pipelined reads");
     if (handle_ == nullptr || pipeline_ || depth == 0 || read_bytes == 0 ||
         read_bytes > std::numeric_limits<ULONG>::max()) {
         return 0;
     }
     const auto handle = static_cast<FT_HANDLE>(handle_);
-    if (plan.pipe_timeout_ms >= 0) set_in_pipe_timeout(plan.pipe_timeout_ms);
     stats_ = ReadStats{};
     auto pipeline = std::make_unique<Pipeline>();
     pipeline->plan = plan;
@@ -312,25 +320,31 @@ unsigned D3xxTransport::begin_pipelined_reads(std::size_t read_bytes, unsigned d
     pipeline->submitted.assign(depth, SteadyClock::now());
     for (std::size_t slot = 0; slot < depth; ++slot) {
         std::memset(&pipeline->overlapped[slot], 0, sizeof(OVERLAPPED));
-        if (FT_InitializeOverlapped(handle, &pipeline->overlapped[slot]) != FT_OK) {
+        const auto status = FT_InitializeOverlapped(handle, &pipeline->overlapped[slot]);
+        if (status != FT_OK) {
             for (std::size_t done = 0; done < slot; ++done) {
                 (void)FT_ReleaseOverlapped(handle, &pipeline->overlapped[done]);
             }
+            if (nocancel) throw DeviceError("nocancel FT_InitializeOverlapped failed: " + d3xx::status_name(status));
             return 0;
         }
     }
+    if (plan.pipe_timeout_ms >= 0 && !set_in_pipe_timeout(plan.pipe_timeout_ms) && nocancel) {
+        for (auto& read : pipeline->overlapped) (void)FT_ReleaseOverlapped(handle, &read);
+        throw DeviceError("nocancel could not disable the pipe timeout: " + pipe_timeout_note_);
+    }
+    FT_STATUS submit_status = FT_OK;
     bool ok = true;
     for (std::size_t slot = 0; ok && slot < depth; ++slot) {
         if (slot != 0 && plan.stagger_us != 0) std::this_thread::sleep_for(std::chrono::microseconds(plan.stagger_us));
         pipeline->submitted[slot] = SteadyClock::now();
         ULONG transferred = 0;
-        const FT_STATUS status =
-            FT_ReadPipeAsync(handle, kFifoIndex, pipeline->buffers[slot].data(),
-                             static_cast<ULONG>(read_bytes), &transferred, &pipeline->overlapped[slot]);
-        ok = status == FT_IO_PENDING || status == FT_OK;
+        submit_status = FT_ReadPipeAsync(handle, kFifoIndex, pipeline->buffers[slot].data(),
+                                         static_cast<ULONG>(read_bytes), &transferred, &pipeline->overlapped[slot]);
+        ok = submit_status == FT_IO_PENDING || submit_status == FT_OK;
         pipeline->pending[slot] = ok;
         if (trace_) {
-            trace_->record(UsbTrace::kSubmit, status, 0, static_cast<std::uint32_t>(read_bytes),
+            trace_->record(UsbTrace::kSubmit, submit_status, 0, static_cast<std::uint32_t>(read_bytes),
                            static_cast<std::uint32_t>(slot));
         }
     }
@@ -342,6 +356,7 @@ unsigned D3xxTransport::begin_pipelined_reads(std::size_t read_bytes, unsigned d
     if (!ok) {
         // Reap what was submitted; synchronous reads return its bytes first.
         stash_ = end_pipelined_reads();
+        if (nocancel) throw DeviceError("nocancel FT_ReadPipeAsync failed: " + d3xx::status_name(submit_status));
         return 0;
     }
     return depth;
@@ -467,7 +482,15 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         if (waiting) {
+            // An IN abort can clear the stall itself. Save the ring and the
+            // streaming totals before it, even if no START reply ever came.
+            if (trace_) {
+                trace_->add_note("nocancel before teardown, " + stats_.text());
+                if (trace_->dump("before-abort").empty())
+                    std::fprintf(stderr, "Dantagger: could not save USB trace before FT_AbortPipe\n");
+            }
             const FT_STATUS status = FT_AbortPipe(handle, kInEndpoint);
+            if (status != FT_OK) stats_.cleanup_failed = true;
             if (trace_) trace_->record(UsbTrace::kAbort, status, 0, 0, 0xFFFF);
             for (std::size_t slot = 0; slot < depth; ++slot) {
                 if (p.pending[slot] && !done[slot]) {
@@ -494,7 +517,8 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
         }
         // A read the end-of-session abort ended is counted as such, not as a
         // read D3XX ended by itself (read-test's verdict depends on it).
-        if (!aborted[slot] || transferred != 0) {
+        const bool expected_abort = status == FT_OPERATION_ABORTED || status == FT_OK || status == FT_TIMEOUT;
+        if (!aborted[slot] || transferred != 0 || !expected_abort) {
             stats_.add(status == FT_OK, status == FT_TIMEOUT, transferred, p.buffers[slot].size(),
                        std::chrono::duration<double, std::milli>(SteadyClock::now() - p.submitted[slot]).count(),
                        steady_seconds());
@@ -509,7 +533,7 @@ std::vector<std::uint8_t> D3xxTransport::end_pipelined_reads() {
     for (auto& overlapped : p.overlapped) {
         (void)FT_ReleaseOverlapped(handle, &overlapped);
     }
-    if (p.plan.pipe_timeout_ms >= 0) set_in_pipe_timeout(kDocumentedPipeTimeoutMs);
+    if (p.plan.pipe_timeout_ms >= 0 && !set_in_pipe_timeout(kDocumentedPipeTimeoutMs)) stats_.cleanup_failed = true;
     if (trace_) {
         trace_->record(UsbTrace::kEnd, FT_OK, static_cast<std::uint32_t>(leftover.size()), 0, 0);
         trace_->add_note(std::string(read_mode_name(p.plan.mode)) + " mode, " + stats_.text());

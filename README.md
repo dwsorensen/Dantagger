@@ -247,22 +247,23 @@ lab PC):
   `DANTAGGER_NO_AUTO_USB_RESET=1` stops the open-time RESET_USB, so a
   reconnect cannot clear a freeze before the probe.
 
-**Read-mode test (0.3.2, `docs/investigations/link-stall/runbooks/READ_MODE_TEST.md`).** The first diagnosis
-(2026-12-15) found the FT601's IN read session stuck, cleared by
-FT_AbortPipe. D3XX had ended a part-filled read about 33 times a second.
-`DANTAGGER_READ_MODE` changes only how streaming reads are made, to test
-whether those endings are the trigger:
+**Streaming read experiments (0.3.3)**
 
-- `default`: as before;
-- `stress`: 64 x 256 KiB reads started 1.6 ms apart, pipe timeout 10 ms,
-  so many more end part-filled;
-- `nocancel`: 64 reads of one 4096-byte frame, no pipe timeout, polled, so
-  none ends part-filled.
+See the [lab runbook](docs/investigations/link-stall/runbooks/NOCANCEL.md)
+for the idle check and the measurement. `DANTAGGER_READ_MODE` selects the
+streaming read pattern.
 
-`tdcctl read-test [S]` shows, with the board idle, how D3XX ends the reads
-in the current mode (does it honour the pipe timeout?). `tdcctl count` and
-`stream` print the read statistics, and the app's `USB:` log line names the
-mode.
+- `default` keeps the usual reads.
+- `stress` requests 64 staggered 256 KiB reads with a 10 ms pipe timeout.
+- `nocancel` submits four 4096-byte reads, one frame each, with the pipe
+  timeout set to zero. Polling keeps the two-second silence watchdog active.
+  If setup fails the run stops with an error.
+
+With the board idle, `DANTAGGER_READ_MODE=nocancel tdcctl read-test 3`
+checks that all four reads stay pending until cleanup and tests STATUS
+afterward. Cleanup may clear a freeze when it aborts outstanding reads.
+Set `DANTAGGER_USB_TRACE=DIR` to save the recent calls and read totals
+before that abort. The app's `USB:` log line identifies the mode.
 
 `python3 tools/usb_capture_summary.py DIR --trace DIR/trace [--at HH:MM:SS]`
 turns the capture into a report:

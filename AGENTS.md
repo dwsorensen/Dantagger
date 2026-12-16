@@ -55,8 +55,20 @@ record; for app work read Dantagger-App's AGENTS.md.
     - runbook `runbooks/READ_MODE_TEST.md`.
   - 12-16 (lab PC): the user cut the read-mode runbook down: "I just want to
     try running it in stress and nocancel mode and see visually if there's
-    a difference. We don't need 6GB logs." Result: the PC's read pattern is
-    not the trigger. FT_AbortPipe recovers a freeze (2/2).
+    a difference. We don't need 6GB logs." Stress weakened a simple
+    per-timeout trigger. FT_AbortPipe recovered a freeze twice.
+  - 12-16: user requested an independent software and firmware review.
+    See `docs/investigations/link-stall/astra_report.md`. Offline test of
+    bundled D3XX found reversed slot limits (eight IN with 64 requested).
+    The zero-timeout and stream-mode comparisons remain untested. No board
+    access, driver change, firmware change or automatic recovery.
+  - 12-16: user requested implementation and push of the four-read
+    nocancel trial. In 0.3.3 the opt-in mode starts four 4096-byte reads
+    with pipe timeout zero and fails explicitly if setup fails. USB tracing
+    saves the read totals before the existing cleanup abort, which can clear
+    a freeze. No pre-run abort, stream mode or new recovery. Hardware trial
+    pending. Follow `docs/investigations/link-stall/runbooks/NOCANCEL.md`
+    on the lab PC when asked.
   - 12-16: restructured the record into `docs/investigations/link-stall/`
     (user: "go ahead and restructure it ... push to remote").
 - 2026-12-14 (TDC_Firmware): "Please copy the ftcfg into Dantagger and update
