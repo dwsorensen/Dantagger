@@ -1,0 +1,286 @@
+1075268 records of device 23, 12:39:21.016134 to 12:43:57.652904
+  ep 0x01 C: 268816
+  ep 0x01 S: 268816
+  ep 0x82 C: 268820
+  ep 0x82 S: 268816
+  IN completions by (status, full): {(0, True): 268820}
+9 marks
+
+=== DATA sequence 543863 after 543829 (run 6346158688089648541): 33 frame(s) missing at 12:39:27.310530
+  12:39:27.271676 C ep 0x01    status    0 len     20
+  12:39:27.272633 C ep 0x82    status    0 len   4096 frame type 1 seq 543826
+  12:39:27.272766 S ep 0x82    status -115 len   4096
+  12:39:27.272781 S ep 0x01    status -115 len     20 session cmd 644c080082010000001000000000000000000000
+  12:39:27.272801 C ep 0x01    status    0 len     20
+  12:39:27.273659 C ep 0x82    status    0 len   4096 frame type 1 seq 543827
+  12:39:27.273775 S ep 0x82    status -115 len   4096
+  12:39:27.273789 S ep 0x01    status -115 len     20 session cmd 654c080082010000001000000000000000000000
+  12:39:27.273809 C ep 0x01    status    0 len     20
+  12:39:27.274715 C ep 0x82    status    0 len   4096 frame type 1 seq 543828
+  12:39:27.274789 S ep 0x82    status -115 len   4096
+  12:39:27.274805 S ep 0x01    status -115 len     20 session cmd 664c080082010000001000000000000000000000
+  12:39:27.274826 C ep 0x01    status    0 len     20
+  12:39:27.275795 C ep 0x82    status    0 len   4096 frame type 1 seq 543829
+> 12:39:27.310530 C ep 0x82    status    0 len   4096 frame type 1 seq 543863
+  12:39:27.310649 S ep 0x82    status -115 len   4096
+  12:39:27.310663 S ep 0x01    status -115 len     20 session cmd 894c080082010000001000000000000000000000
+  12:39:27.310682 C ep 0x01    status    0 len     20
+  12:39:27.311584 C ep 0x82    status    0 len   4096 frame type 1 seq 543864
+  12:39:27.311665 S ep 0x82    status -115 len   4096
+  12:39:27.311681 S ep 0x01    status -115 len     20 session cmd 8a4c080082010000001000000000000000000000
+  12:39:27.311702 C ep 0x01    status    0 len     20
+  12:39:27.312653 C ep 0x82    status    0 len   4096 frame type 1 seq 543865
+  12:39:27.312678 S ep 0x82    status -115 len   4096
+  12:39:27.312696 S ep 0x01    status -115 len     20 session cmd 8b4c080082010000001000000000000000000000
+  12:39:27.312718 C ep 0x01    status    0 len     20
+  12:39:27.313650 C ep 0x82    status    0 len   4096 frame type 1 seq 543866
+  12:39:27.313676 S ep 0x82    status -115 len   4096
+  12:39:27.313690 S ep 0x01    status -115 len     20 session cmd 8c4c080082010000001000000000000000000000
+
+=== DATA sequence 551782 after 551780 (run 6346158688089648541): 1 frame(s) missing at 12:39:35.454217
+  12:39:35.450299 S ep 0x82    status -115 len   4096
+  12:39:35.450324 S ep 0x01    status -115 len     20 session cmd 746b080082010000001000000000000000000000
+  12:39:35.450354 C ep 0x01    status    0 len     20
+  12:39:35.451160 C ep 0x82    status    0 len   4096 frame type 1 seq 551779
+  12:39:35.451342 S ep 0x82    status -115 len   4096
+  12:39:35.451383 S ep 0x01    status -115 len     20 session cmd 756b080082010000001000000000000000000000
+  12:39:35.451412 C ep 0x01    status    0 len     20
+  12:39:35.452158 C ep 0x82    status    0 len   4096 frame type 1 seq 551780
+  12:39:35.452304 S ep 0x82    status -115 len   4096
+  12:39:35.452338 S ep 0x01    status -115 len     20 session cmd 766b080082010000001000000000000000000000
+  12:39:35.452365 C ep 0x01    status    0 len     20
+  12:39:35.453332 S ep 0x82    status -115 len   4096
+  12:39:35.453367 S ep 0x01    status -115 len     20 session cmd 776b080082010000001000000000000000000000
+  12:39:35.453396 C ep 0x01    status    0 len     20
+> 12:39:35.454217 C ep 0x82    status    0 len   4096 frame type 1 seq 551782
+  12:39:35.454331 S ep 0x82    status -115 len   4096
+  12:39:35.454343 S ep 0x01    status -115 len     20 session cmd 786b080082010000001000000000000000000000
+  12:39:35.454374 C ep 0x01    status    0 len     20
+  12:39:35.455213 C ep 0x82    status    0 len   4096 frame type 1 seq 551783
+  12:39:35.455347 S ep 0x82    status -115 len   4096
+  12:39:35.455366 S ep 0x01    status -115 len     20 session cmd 796b080082010000001000000000000000000000
+  12:39:35.455387 C ep 0x01    status    0 len     20
+  12:39:35.456261 C ep 0x82    status    0 len   4096 frame type 1 seq 551784
+  12:39:35.456339 S ep 0x82    status -115 len   4096
+  12:39:35.456349 S ep 0x01    status -115 len     20 session cmd 7a6b080082010000001000000000000000000000
+  12:39:35.456370 C ep 0x01    status    0 len     20
+  12:39:35.457289 C ep 0x82    status    0 len   4096 frame type 1 seq 551785
+  12:39:35.457331 S ep 0x82    status -115 len   4096
+  12:39:35.457348 S ep 0x01    status -115 len     20 session cmd 7b6b080082010000001000000000000000000000
+
+=== DATA sequence 635417 after 635380 (run 6346158688089648541): 36 frame(s) missing at 12:41:01.453190
+  12:41:01.411674 C ep 0x01    status    0 len     20
+  12:41:01.412214 C ep 0x82    status    0 len   4096 frame type 1 seq 635377
+  12:41:01.412356 S ep 0x82    status -115 len   4096
+  12:41:01.412375 S ep 0x01    status -115 len     20 session cmd 03b2090082010000001000000000000000000000
+  12:41:01.412400 C ep 0x01    status    0 len     20
+  12:41:01.413223 C ep 0x82    status    0 len   4096 frame type 1 seq 635378
+  12:41:01.413277 S ep 0x82    status -115 len   4096
+  12:41:01.413295 S ep 0x01    status -115 len     20 session cmd 04b2090082010000001000000000000000000000
+  12:41:01.413316 C ep 0x01    status    0 len     20
+  12:41:01.414227 C ep 0x82    status    0 len   4096 frame type 1 seq 635379
+  12:41:01.414309 S ep 0x82    status -115 len   4096
+  12:41:01.414328 S ep 0x01    status -115 len     20 session cmd 05b2090082010000001000000000000000000000
+  12:41:01.414349 C ep 0x01    status    0 len     20
+  12:41:01.415246 C ep 0x82    status    0 len   4096 frame type 1 seq 635380
+> 12:41:01.453190 C ep 0x82    status    0 len   4096 frame type 1 seq 635417
+  12:41:01.453358 S ep 0x82    status -115 len   4096
+  12:41:01.453385 S ep 0x01    status -115 len     20 session cmd 2bb2090082010000001000000000000000000000
+  12:41:01.453410 C ep 0x01    status    0 len     20
+  12:41:01.454267 C ep 0x82    status    0 len   4096 frame type 1 seq 635418
+  12:41:01.454408 S ep 0x82    status -115 len   4096
+  12:41:01.454423 S ep 0x01    status -115 len     20 session cmd 2cb2090082010000001000000000000000000000
+  12:41:01.454448 C ep 0x01    status    0 len     20
+  12:41:01.455318 C ep 0x82    status    0 len   4096 frame type 1 seq 635419
+  12:41:01.455463 S ep 0x82    status -115 len   4096
+  12:41:01.455482 S ep 0x01    status -115 len     20 session cmd 2db2090082010000001000000000000000000000
+  12:41:01.455507 C ep 0x01    status    0 len     20
+  12:41:01.456319 C ep 0x82    status    0 len   4096 frame type 1 seq 635420
+  12:41:01.456399 S ep 0x82    status -115 len   4096
+  12:41:01.456419 S ep 0x01    status -115 len     20 session cmd 2eb2090082010000001000000000000000000000
+
+=== DATA sequence 665422 after 665388 (run 6346158688089648541): 33 frame(s) missing at 12:41:32.310468
+  12:41:32.272666 S ep 0x01    status -115 len     20 session cmd 3b270a0082010000001000000000000000000000
+  12:41:32.272689 C ep 0x01    status    0 len     20
+  12:41:32.273537 C ep 0x82    status    0 len   4096 frame type 1 seq 665386
+  12:41:32.273675 S ep 0x82    status -115 len   4096
+  12:41:32.273688 S ep 0x01    status -115 len     20 session cmd 3c270a0082010000001000000000000000000000
+  12:41:32.273711 C ep 0x01    status    0 len     20
+  12:41:32.274561 C ep 0x82    status    0 len   4096 frame type 1 seq 665387
+  12:41:32.274688 S ep 0x82    status -115 len   4096
+  12:41:32.274704 S ep 0x01    status -115 len     20 session cmd 3d270a0082010000001000000000000000000000
+  12:41:32.274726 C ep 0x01    status    0 len     20
+  12:41:32.275571 C ep 0x82    status    0 len   4096 frame type 1 seq 665388
+  12:41:32.309586 S ep 0x82    status -115 len   4096
+  12:41:32.309604 S ep 0x01    status -115 len     20 session cmd 5f270a0082010000001000000000000000000000
+  12:41:32.309628 C ep 0x01    status    0 len     20
+> 12:41:32.310468 C ep 0x82    status    0 len   4096 frame type 1 seq 665422
+  12:41:32.310521 S ep 0x82    status -115 len   4096
+  12:41:32.310541 S ep 0x01    status -115 len     20 session cmd 60270a0082010000001000000000000000000000
+  12:41:32.310564 C ep 0x01    status    0 len     20
+  12:41:32.311486 C ep 0x82    status    0 len   4096 frame type 1 seq 665423
+  12:41:32.311611 S ep 0x82    status -115 len   4096
+  12:41:32.311630 S ep 0x01    status -115 len     20 session cmd 61270a0082010000001000000000000000000000
+  12:41:32.311653 C ep 0x01    status    0 len     20
+  12:41:32.312500 C ep 0x82    status    0 len   4096 frame type 1 seq 665424
+  12:41:32.312600 S ep 0x82    status -115 len   4096
+  12:41:32.312615 S ep 0x01    status -115 len     20 session cmd 62270a0082010000001000000000000000000000
+  12:41:32.312636 C ep 0x01    status    0 len     20
+  12:41:32.313509 C ep 0x82    status    0 len   4096 frame type 1 seq 665425
+  12:41:32.313595 S ep 0x82    status -115 len   4096
+  12:41:32.313609 S ep 0x01    status -115 len     20 session cmd 63270a0082010000001000000000000000000000
+
+=== DATA sequence 691059 after 691054 (run 6346158688089648541): 4 frame(s) missing at 12:41:58.676088
+  12:41:58.667419 C ep 0x01    status    0 len     20
+  12:41:58.667926 C ep 0x82    status    0 len   4096 frame type 1 seq 691051
+  12:41:58.668018 S ep 0x82    status -115 len   4096
+  12:41:58.668042 S ep 0x01    status -115 len     20 session cmd 7d8b0a0082010000001000000000000000000000
+  12:41:58.668066 C ep 0x01    status    0 len     20
+  12:41:58.668921 C ep 0x82    status    0 len   4096 frame type 1 seq 691052
+  12:41:58.668991 S ep 0x82    status -115 len   4096
+  12:41:58.669022 S ep 0x01    status -115 len     20 session cmd 7e8b0a0082010000001000000000000000000000
+  12:41:58.669048 C ep 0x01    status    0 len     20
+  12:41:58.669947 C ep 0x82    status    0 len   4096 frame type 1 seq 691053
+  12:41:58.670088 S ep 0x82    status -115 len   4096
+  12:41:58.670113 S ep 0x01    status -115 len     20 session cmd 7f8b0a0082010000001000000000000000000000
+  12:41:58.670145 C ep 0x01    status    0 len     20
+  12:41:58.670990 C ep 0x82    status    0 len   4096 frame type 1 seq 691054
+> 12:41:58.676088 C ep 0x82    status    0 len   4096 frame type 1 seq 691059
+  12:41:58.676208 S ep 0x82    status -115 len   4096
+  12:41:58.676225 S ep 0x01    status -115 len     20 session cmd 858b0a0082010000001000000000000000000000
+  12:41:58.676248 C ep 0x01    status    0 len     20
+  12:41:58.677118 C ep 0x82    status    0 len   4096 frame type 1 seq 691060
+  12:41:58.677218 S ep 0x82    status -115 len   4096
+  12:41:58.677236 S ep 0x01    status -115 len     20 session cmd 868b0a0082010000001000000000000000000000
+  12:41:58.677258 C ep 0x01    status    0 len     20
+  12:41:58.678186 C ep 0x82    status    0 len   4096 frame type 1 seq 691061
+  12:41:58.678230 S ep 0x82    status -115 len   4096
+  12:41:58.678248 S ep 0x01    status -115 len     20 session cmd 878b0a0082010000001000000000000000000000
+  12:41:58.678270 C ep 0x01    status    0 len     20
+  12:41:58.679197 C ep 0x82    status    0 len   4096 frame type 1 seq 691062
+  12:41:58.679239 S ep 0x82    status -115 len   4096
+  12:41:58.679255 S ep 0x01    status -115 len     20 session cmd 888b0a0082010000001000000000000000000000
+
+=== DATA sequence 749432 after 749429 (run 6346158688089648541): 2 frame(s) missing at 12:42:58.705032
+  12:42:58.697864 C ep 0x01    status    0 len     20
+  12:42:58.698757 C ep 0x82    status    0 len   4096 frame type 1 seq 749426
+  12:42:58.699795 C ep 0x82    status    0 len   4096 frame type 1 seq 749427
+  12:42:58.700806 C ep 0x82    status    0 len   4096 frame type 1 seq 749428
+  12:42:58.701889 C ep 0x82    status    0 len   4096 frame type 1 seq 749429
+  12:42:58.702301 S ep 0x82    status -115 len   4096
+  12:42:58.702328 S ep 0x01    status -115 len     20 session cmd 846f0b0082010000001000000000000000000000
+  12:42:58.702362 C ep 0x01    status    0 len     20
+  12:42:58.702374 S ep 0x82    status -115 len   4096
+  12:42:58.702382 S ep 0x01    status -115 len     20 session cmd 856f0b0082010000001000000000000000000000
+  12:42:58.702401 C ep 0x01    status    0 len     20
+  12:42:58.702407 S ep 0x82    status -115 len   4096
+  12:42:58.702414 S ep 0x01    status -115 len     20 session cmd 866f0b0082010000001000000000000000000000
+  12:42:58.702431 S ep 0x82    status -115 len   4096
+> 12:42:58.705032 C ep 0x82    status    0 len   4096 frame type 1 seq 749432
+  12:42:58.705098 S ep 0x82    status -115 len   4096
+  12:42:58.705123 S ep 0x01    status -115 len     20 session cmd 8a6f0b0082010000001000000000000000000000
+  12:42:58.705154 C ep 0x01    status    0 len     20
+  12:42:58.706074 C ep 0x82    status    0 len   4096 frame type 1 seq 749433
+  12:42:58.706174 S ep 0x82    status -115 len   4096
+  12:42:58.706202 S ep 0x01    status -115 len     20 session cmd 8b6f0b0082010000001000000000000000000000
+  12:42:58.706225 C ep 0x01    status    0 len     20
+  12:42:58.707074 C ep 0x82    status    0 len   4096 frame type 1 seq 749434
+  12:42:58.707200 S ep 0x82    status -115 len   4096
+  12:42:58.707220 S ep 0x01    status -115 len     20 session cmd 8c6f0b0082010000001000000000000000000000
+  12:42:58.707240 C ep 0x01    status    0 len     20
+  12:42:58.708083 C ep 0x82    status    0 len   4096 frame type 1 seq 749435
+  12:42:58.708135 S ep 0x82    status -115 len   4096
+  12:42:58.708156 S ep 0x01    status -115 len     20 session cmd 8d6f0b0082010000001000000000000000000000
+
+=== DATA sequence 755142 after 755133 (run 6346158688089648541): 8 frame(s) missing at 12:43:04.576251
+  12:43:04.565023 C ep 0x82    status    0 len   4096 frame type 1 seq 755131
+  12:43:04.565158 S ep 0x82    status -115 len   4096
+  12:43:04.565175 S ep 0x01    status -115 len     20 session cmd cd850b0082010000001000000000000000000000
+  12:43:04.565196 C ep 0x01    status    0 len     20
+  12:43:04.566036 C ep 0x82    status    0 len   4096 frame type 1 seq 755132
+  12:43:04.566231 S ep 0x82    status -115 len   4096
+  12:43:04.566250 S ep 0x01    status -115 len     20 session cmd ce850b0082010000001000000000000000000000
+  12:43:04.566273 C ep 0x01    status    0 len     20
+  12:43:04.567054 C ep 0x82    status    0 len   4096 frame type 1 seq 755133
+  12:43:04.567262 S ep 0x82    status -115 len   4096
+  12:43:04.567293 S ep 0x01    status -115 len     20 session cmd cf850b0082010000001000000000000000000000
+  12:43:04.567327 C ep 0x01    status    0 len     20
+  12:43:04.575358 S ep 0x01    status -115 len     20 session cmd d7850b0082010000001000000000000000000000
+  12:43:04.575387 C ep 0x01    status    0 len     20
+> 12:43:04.576251 C ep 0x82    status    0 len   4096 frame type 1 seq 755142
+  12:43:04.576376 S ep 0x82    status -115 len   4096
+  12:43:04.576401 S ep 0x01    status -115 len     20 session cmd d8850b0082010000001000000000000000000000
+  12:43:04.576424 C ep 0x01    status    0 len     20
+  12:43:04.577248 C ep 0x82    status    0 len   4096 frame type 1 seq 755143
+  12:43:04.577438 S ep 0x82    status -115 len   4096
+  12:43:04.577460 S ep 0x01    status -115 len     20 session cmd d9850b0082010000001000000000000000000000
+  12:43:04.577482 C ep 0x01    status    0 len     20
+  12:43:04.578261 C ep 0x82    status    0 len   4096 frame type 1 seq 755144
+  12:43:04.578390 S ep 0x82    status -115 len   4096
+  12:43:04.578411 S ep 0x01    status -115 len     20 session cmd da850b0082010000001000000000000000000000
+  12:43:04.578432 C ep 0x01    status    0 len     20
+  12:43:04.579262 C ep 0x82    status    0 len   4096 frame type 1 seq 755145
+  12:43:04.579342 S ep 0x82    status -115 len   4096
+  12:43:04.579362 S ep 0x01    status -115 len     20 session cmd db850b0082010000001000000000000000000000
+
+=== DATA sequence 799707 after 799670 (run 6346158688089648541): 36 frame(s) missing at 12:43:50.413801
+  12:43:50.372948 S ep 0x01    status -115 len     20 session cmd c5330c0082010000001000000000000000000000
+  12:43:50.372970 C ep 0x01    status    0 len     20
+  12:43:50.373871 C ep 0x82    status    0 len   4096 frame type 1 seq 799668
+  12:43:50.373937 S ep 0x82    status -115 len   4096
+  12:43:50.373951 S ep 0x01    status -115 len     20 session cmd c6330c0082010000001000000000000000000000
+  12:43:50.373972 C ep 0x01    status    0 len     20
+  12:43:50.374916 C ep 0x82    status    0 len   4096 frame type 1 seq 799669
+  12:43:50.375043 S ep 0x82    status -115 len   4096
+  12:43:50.375059 S ep 0x01    status -115 len     20 session cmd c7330c0082010000001000000000000000000000
+  12:43:50.375080 C ep 0x01    status    0 len     20
+  12:43:50.375917 C ep 0x82    status    0 len   4096 frame type 1 seq 799670
+  12:43:50.375987 S ep 0x82    status -115 len   4096
+  12:43:50.376002 S ep 0x01    status -115 len     20 session cmd c8330c0082010000001000000000000000000000
+  12:43:50.376023 C ep 0x01    status    0 len     20
+> 12:43:50.413801 C ep 0x82    status    0 len   4096 frame type 1 seq 799707
+  12:43:50.413968 S ep 0x82    status -115 len   4096
+  12:43:50.413987 S ep 0x01    status -115 len     20 session cmd ed330c0082010000001000000000000000000000
+  12:43:50.414009 C ep 0x01    status    0 len     20
+  12:43:50.414825 C ep 0x82    status    0 len   4096 frame type 1 seq 799708
+  12:43:50.414889 S ep 0x82    status -115 len   4096
+  12:43:50.414907 S ep 0x01    status -115 len     20 session cmd ee330c0082010000001000000000000000000000
+  12:43:50.414929 C ep 0x01    status    0 len     20
+  12:43:50.415825 C ep 0x82    status    0 len   4096 frame type 1 seq 799709
+  12:43:50.415923 S ep 0x82    status -115 len   4096
+  12:43:50.415941 S ep 0x01    status -115 len     20 session cmd ef330c0082010000001000000000000000000000
+  12:43:50.415964 C ep 0x01    status    0 len     20
+  12:43:50.416864 C ep 0x82    status    0 len   4096 frame type 1 seq 799710
+  12:43:50.416973 S ep 0x82    status -115 len   4096
+  12:43:50.416998 S ep 0x01    status -115 len     20 session cmd f0330c0082010000001000000000000000000000
+
+=== DATA sequence 806412 after 806379 (run 6346158688089648541): 32 frame(s) missing at 12:43:57.310056
+  12:43:57.272141 C ep 0x01    status    0 len     20
+  12:43:57.272969 C ep 0x82    status    0 len   4096 frame type 1 seq 806376
+  12:43:57.273064 S ep 0x82    status -115 len   4096
+  12:43:57.273082 S ep 0x01    status -115 len     20 session cmd fa4d0c0082010000001000000000000000000000
+  12:43:57.273108 C ep 0x01    status    0 len     20
+  12:43:57.273975 C ep 0x82    status    0 len   4096 frame type 1 seq 806377
+  12:43:57.274114 S ep 0x82    status -115 len   4096
+  12:43:57.274132 S ep 0x01    status -115 len     20 session cmd fb4d0c0082010000001000000000000000000000
+  12:43:57.274152 C ep 0x01    status    0 len     20
+  12:43:57.275024 C ep 0x82    status    0 len   4096 frame type 1 seq 806378
+  12:43:57.275143 S ep 0x82    status -115 len   4096
+  12:43:57.275182 S ep 0x01    status -115 len     20 session cmd fc4d0c0082010000001000000000000000000000
+  12:43:57.275206 C ep 0x01    status    0 len     20
+  12:43:57.276048 C ep 0x82    status    0 len   4096 frame type 1 seq 806379
+> 12:43:57.310056 C ep 0x82    status    0 len   4096 frame type 1 seq 806412
+  12:43:57.310191 S ep 0x82    status -115 len   4096
+  12:43:57.310211 S ep 0x01    status -115 len     20 session cmd 1e4e0c0082010000001000000000000000000000
+  12:43:57.310243 C ep 0x01    status    0 len     20
+  12:43:57.311158 C ep 0x82    status    0 len   4096 frame type 1 seq 806413
+  12:43:57.311258 S ep 0x82    status -115 len   4096
+  12:43:57.311281 S ep 0x01    status -115 len     20 session cmd 1f4e0c0082010000001000000000000000000000
+  12:43:57.311306 C ep 0x01    status    0 len     20
+  12:43:57.312199 C ep 0x82    status    0 len   4096 frame type 1 seq 806414
+  12:43:57.312312 S ep 0x82    status -115 len   4096
+  12:43:57.312336 S ep 0x01    status -115 len     20 session cmd 204e0c0082010000001000000000000000000000
+  12:43:57.312359 C ep 0x01    status    0 len     20
+  12:43:57.313206 C ep 0x82    status    0 len   4096 frame type 1 seq 806415
+  12:43:57.313246 S ep 0x82    status -115 len   4096
+  12:43:57.313267 S ep 0x01    status -115 len     20 session cmd 214e0c0082010000001000000000000000000000

@@ -162,4 +162,20 @@ current state are in `../AGENTS.md`.
   board, half the replies, a throwing ask, release of only ended reads),
   ftcfg, core 4,494,044 (the "joined mid-run" flake failed twice, 588 of
   4727, then passed). Lab PC idle test PASS twice.
-
+- 2026-12-16: 0.3.6: in nocancel mode a lost DATA frame no longer ends the
+  run (lab PC: one frame lost after 277 s). The session marks the gap with
+  an OVERFLOW marker at the last marker's coarse time, drops compact events
+  until an EPOCH word and a marker restore the time context, and counts
+  `lost_frames` / `lost_records` / `resync_dropped` (new `StreamResult`
+  fields; the app does not use the struct). The backend logs "lost_frames"
+  after the run. Tests: host 267 (a transport that loses frame 6: compact
+  and 64-bit runs go on with every delivered event bit-exact against the
+  FPGA's records; without nocancel they fail as before), nocancel_tests,
+  ftcfg, core 4,494,044.
+- 2026-12-17: link stall: the nocancel capture run's results (no freeze in
+  ~20 h, 15 frames lost at the host, the captured one complete on the
+  wire); `sessions/2026-12-16-nocancel-capture/` completed (app log, all
+  USB traces), investigation README (Latest, Established 6-7, table row,
+  open tool item: banner wording; the 12-16 14:31 silence was the user
+  unplugging the board); `tdcctl status` after the run (all frames sent,
+  dropped 0, no stall, one 55 ms FT601 wait). Committed and pushed with 0.3.6.

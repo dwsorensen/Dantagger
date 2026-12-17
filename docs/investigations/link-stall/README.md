@@ -7,7 +7,7 @@ needs nothing else, apart from the code in this repository. The firmware
 lives in `../FPGA/TDC_Firmware`, a repository with no remote. It is not on
 the lab PC, so the parts that matter are copied into `firmware/`.
 
-Last updated: 2026-12-16. **Keep this file current.** When a session adds
+Last updated: 2026-12-17. **Keep this file current.** When a session adds
 evidence:
 
 1. put it in a new `sessions/<date>-<what>/` folder with a `README.md`;
@@ -15,12 +15,19 @@ evidence:
 3. update "Established", "Ruled out" and "Open";
 4. commit and push.
 
-**Next lab test:** the measurement step of the
-[nocancel runbook](runbooks/NOCANCEL.md) on 0.3.5 or later. Its idle check
-passed on the lab PC on 12-16
-([session](sessions/2026-12-16-nocancel-idle/README.md)). D3XX's abort
-does not end zero-timeout reads (1 of 4 ended), so since 0.3.5 the teardown
-fills them with STATUS replies and never aborts.
+**Latest (12-17, [session](sessions/2026-12-16-nocancel-capture/README.md)):**
+**the nocancel read mode (0.3.6) streamed for ~20 h without a freeze**: one
+18.4 h run, one 97 min run and 14 short runs, ~69.7 M reads, ~285 GB, at the
+same ~4 MB/s that froze the default mode in 5-18 min. The freeze is tied to
+how the host reads. The cost is a **lost DATA frame about every 1.5 h**
+(15 in all, 24-57 records each, marked as an overflow; the run goes on).
+Each matches a read that D3XX ended `FT_OK` with 0 bytes, and the one under
+the usbmon capture **arrived on the wire**: the loss is in the host
+software. **Next:** decide whether nocancel becomes the default (with the
+lost-frame handling), and which of its changes (no read expiry, 4 KiB
+reads, polling) removes the freeze. The FPGA after the overnight run:
+all 63.2 M frames sent, dropped 0, no stall, but one FT601 refusal of
+**55 ms** that ended by itself (the longest on record).
 
 ## Layout
 
@@ -88,6 +95,16 @@ auto-recovery yet").
    - No freeze has been seen on the development PC. It has also never
      streamed there for more than a few minutes at a time.
 
+6. **The read pattern decides whether it freezes.** In nocancel mode (four
+   4 KiB reads, no read expiry, polled, no abort while running) the same
+   board, PC and cable streamed ~20 h without a freeze (12-16/17); the
+   default mode froze in 5-18 min every time. Not yet isolated which of
+   those changes matters.
+7. **Nocancel loses a DATA frame about once per 4.6 M reads, in the host
+   software.** The read ends `FT_OK` with 0 bytes; the usbmon capture of
+   one such loss shows the frame complete on the wire and no empty
+   completion (`sessions/2026-12-16-nocancel-capture/`).
+
 ## Ruled out
 
 | Candidate | How | Evidence |
@@ -124,6 +141,9 @@ Stress depth below is the requested application depth.
 | 12-15/16 night | lab | Release 6 | 3 | app, default | 4 stalls; the last 753 743 frames in (~777 s) | the app's automatic RESET_USB on reconnect | `2026-12-16-readmode/NOTES.md` |
 | 12-16 run 1 | lab | Release 6 | 3 | app on 0.3.2, **stress** (64 x 256 KiB, staggered) | **no freeze in 1962 s** (3.98 MB/s) | stopped by the user | `2026-12-16-readmode` |
 | 12-16 run 2 | lab | Release 6 | 3 | app on 0.3.2, **stress** | froze at 1065.3 s (1 032 686 frames) | **FT_AbortPipe** (probe step 2; step 1 reopen failed) | `2026-12-16-readmode` |
+| 12-16 | lab | Release 6 | 3 | app on 0.3.5, **nocancel** (4 x 4 KiB, no expiry), 60 s | clean; 58 807 full reads, none ended early | stopped by the user | `2026-12-16-nocancel-run` |
+| 12-16 | lab | Release 6 | 3 | app on 0.3.5, **nocancel** | **no freeze; one DATA frame lost at 277.2 s** (269 570 frames in). One read ended `FT_OK` with 0 bytes at that moment. FPGA: frame accepted by the FT601, dropped 0, stall count unchanged (12) | run failed ("DATA frame out of order"), link kept working | `2026-12-16-nocancel-run` |
+| 12-16/17 | lab | Release 6 | 3 | app on 0.3.6, **nocancel**, usbmon capture | **no freeze in ~20 h** (97 min + 18.4 h + 14 short runs; ~69.7 M reads, ~285 GB). **15 DATA frames lost at the host** (one per ~4.6 M reads), each a read ended `FT_OK` with 0 bytes; the one captured was complete on the wire | stopped by the user | `2026-12-16-nocancel-capture` |
 | 12-16 | lab | Release 6 | 3 | `tdcctl read-test` on 0.3.3 / 0.3.4 / 0.3.5, **nocancel**, idle | no stall (idle). 0.3.3 hung in the cleanup; on 0.3.4 two `FT_AbortPipe` calls ended 1 of 4 zero-timeout reads, and STATUS then got no answer; **0.3.5 PASS** (4 reads filled by STATUS replies) | process exit; board healthy after | `2026-12-16-nocancel-idle` |
 
 The FPGA's "longest earlier wait for the FT601 that ended by itself"
@@ -134,12 +154,18 @@ The FPGA's "longest earlier wait for the FT601 that ended by itself"
 | 12-11 (Release 5) | 0.544 ms |
 | 12-15 and 12-16 until after run 1 | 2.36 us |
 | after 12-16 run 2 | **8.03 ms** |
+| after the 12-16/17 nocancel overnight run (FPGA reconfigured 12-16 14:31) | **55.465 ms**, no stall |
 
 The record does not say when in run 2 that wait happened: it may have been
 at app start-up. The app trace shows no data gap over 11 ms in the last
 12 s before the freeze.
 
 ## Open: what triggers it
+
+**12-17:** the nocancel run narrows it to the host's read pattern
+(Established 6). Isolate it next: the default mode with pipe timeout 0
+only, or nocancel's 4 KiB reads with an expiry. The causes below remain
+possible only as what the read pattern sets off.
 
 [Astra's independent review](astra_report.md) agrees that session handling
 is the first area to test. Matching frame totals establish zero missing
@@ -202,6 +228,9 @@ instead of the run.
 - The ~81 ms stress statistic includes waiting for a slot and reaping.
   Eight submissions take ~10.15 ms. Verify actual URB lifetimes before
   concluding that the 10 ms timeout was ignored. See [Astra](astra_report.md).
+- A lost frame (0.3.6, nocancel) shows the app banner "N EVENTS WERE LOST
+  (the FPGA event FIFO overflowed ...)", which blames the FPGA. Only the
+  run-end log line (`lost_frames`) and stderr say it was lost at the host.
 - `docs/PROTOCOL.md` in this repository is the Release 2 contract (stale);
   use `firmware/PROTOCOL-release6.md`.
 

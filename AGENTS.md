@@ -1,6 +1,6 @@
 # Dantagger (library): agent instructions and project record
 
-Last updated: 2026-12-16
+Last updated: 2026-12-17
 
 Read this whole file before working here, and keep it current in the same
 change as the work (user instructions, decisions, status, blockers).
@@ -82,8 +82,32 @@ record; for app work read Dantagger-App's AGENTS.md.
     teardown asks for one STATUS reply per waiting read and never aborts
     (`Transport::finish_pipelined_reads`, appended virtual: no app rebuild;
     `Session::request_status_frames`). Idle test PASS on the board (4 reads
-    filled, STATUS OK, 12 stalls unchanged). **Step 4 (the 2-3 h app run) is
-    next, by the user.** Session `sessions/2026-12-16-nocancel-idle/`.
+    filled, STATUS OK, 12 stalls unchanged). Session
+    `sessions/2026-12-16-nocancel-idle/`.
+  - 12-16 (lab PC): the user ran step 4: a 60 s run was clean. The long run
+    failed at 277 s with **one DATA frame lost at the host**: the FT601 took
+    it (FPGA count, dropped 0, 12 stalls unchanged), and one read ended with
+    0 bytes there. No freeze. "Collect the logs into this repo", then "don't
+    push to remote yet". Session `sessions/2026-12-16-nocancel-run/`.
+  - 12-16: "do 2 then we'll do 1 together": 0.3.6 lets a nocancel run go on
+    after a lost DATA frame (OVERFLOW marker at the gap; compact events
+    dropped until a fresh EPOCH and marker; `StreamResult::lost_frames`,
+    stderr line, backend log "lost_frames"); other modes still fail. Next:
+    a nocancel run under a usbmon capture, with the user (sudo). Not
+    committed; the user asked not to push yet.
+  - 12-16 13:05: capture run going since 12:30, "don't change anything but
+    take a look at the logs ... and update your notes". No freeze at 35
+    min; one overflow banner (55 events) at 12:41:55, clean on the wire.
+    Notes in `sessions/2026-12-16-nocancel-capture/`.
+  - 12-17: the user stopped the capture run's app after 66 250 s ("compile
+    ur notes and let me know what the conclusion is"; zero counts overnight
+    were a real experimental effect). **No freeze in ~20 h of nocancel
+    streaming** (~69.7 M reads, ~285 GB); 15 DATA frames lost at the host
+    (one per ~4.6 M reads, each a read ended `FT_OK` with 0 bytes; the
+    captured one was complete on the wire). Conclusion: the freeze is set
+    off by the host's read pattern; the lost frame is a rarer host-side
+    (D3XX) defect. `tdcctl status` after: dropped 0, no stall, longest
+    FT601 wait 55 ms. "Then push to remote": 0.3.6 and the notes pushed.
 - 2026-12-14 (TDC_Firmware): "Please copy the ftcfg into Dantagger and update
   it to support 50 MHz. Please make the change, config the chip, confirm it,
   then report back". Done: `host/src/ftcfg_main.cpp` from Test_project

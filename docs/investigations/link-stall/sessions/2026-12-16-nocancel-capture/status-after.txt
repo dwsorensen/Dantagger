@@ -1,0 +1,23 @@
+# tdcctl status, 2026-12-17 ~09:20, after the overnight run (app closed)
+Connected to FT601 000000000001 (USB 5000 Mb/s, FT601 FIFO clock 50 MHz); TDC firmware 0x54440006 (release 6: release 5 with the FT601 bus at 50 MHz, LCLKIN up to 250 MHz, SDR/DDR, compact records, link-stall record, RESET_USB)
+STATUS: OK
+  comparator ch1: threshold 0.5000 V (code 15739), hysteresis 192 ohm (wiper 6)
+  comparator ch2: threshold 0.5000 V (code 15739), hysteresis 192 ohm (wiper 6)
+  comparator ch3: threshold -0.1004 V (code 0), hysteresis 75 ohm (wiper 0)
+  comparator ch4: threshold -0.1004 V (code 0), hysteresis 75 ohm (wiper 0)
+  LED1: off   LED2: off
+  devices: DAC OK, MCP23S08 OK, U3 OK, U8 OK, AW2013 OK, TMP117 OK
+  temperature: 37.242 C (TMP117 ID 0x0117, polls 1573 ok / 0 failed)
+  GPX2: configured, readback verified, measuring; PARITY pin 1 (readback parity 0, DIFFERS); INTERRUPT low
+    written:  3F 0F 35 48 E8 01 C0 53 A1 13 00 0A CC CC F1 7D 00
+    readback: 3F 0F 35 48 E8 01 C0 53 A1 13 00 0A CC CC F1 7D 00
+    STOP pins F hits F, LVDS out on, ref index 24 bits, stop 18 bits, divisions 125000, DDR, test pattern off
+  LVDS: LCLKIN off (high impedance) (divider 0: 250.00 MHz), bit phase 0, sampling phase 36 (643 ps); MMCM locked, IDELAYCTRL ready; frames 24+18 bits DDR (1 samples per bit)
+    last link test (1250000 cycles):  frames / good / bad / structure / SDO ones / FRAME ones
+      ch1: 119047 / 119047 / 0 / 0 / 2500002 / 952380
+      ch2: 119047 / 119047 / 0 / 0 / 2500002 / 952380
+      ch3: 119047 / 119047 / 0 / 0 / 2500002 / 952380
+      ch4: 119047 / 119047 / 0 / 0 / 2500002 / 952380
+      LCLKOUT ones per sample slot: 19746 65535 18152 65535 16629 65535 24677 65535
+  run: stopped, records 1688773111 in 63211595 frames, events 111252660, dropped 0, FIFO max 1013
+  link stalls: none since the FPGA was configured (longest TXE wait 55.465 ms)
