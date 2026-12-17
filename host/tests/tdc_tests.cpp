@@ -249,6 +249,82 @@ private:
     FakeFpga& fpga_;
 };
 
+// A transport that loses one DATA frame on the way to the host (as the lab
+// PC did on 2026-12-16 in nocancel mode) and keeps every DATA frame for the
+// test to compare with.
+class FrameDropper final : public au2ft601::Transport {
+public:
+    FrameDropper(FakeFpga& fpga, std::uint64_t drop_sequence) : fpga_(fpga), drop_(drop_sequence) {}
+    std::vector<au2ft601::DeviceInfo> list() override { return fpga_.list(); }
+    void open_by_serial(const std::string& serial) override { fpga_.open_by_serial(serial); }
+    void close() noexcept override { fpga_.close(); }
+    au2ft601::IoResult write(const std::uint8_t* d, std::size_t n, std::uint32_t t) override {
+        return fpga_.write(d, n, t);
+    }
+    au2ft601::IoResult read(std::uint8_t* d, std::size_t n, std::uint32_t t) override {
+        while (out_.size() < n) {
+            std::vector<std::uint8_t> buf(1U << 16U);
+            const auto io = fpga_.read(buf.data(), buf.size(), out_.empty() ? t : 0);
+            if (io.bytes == 0) {
+                if (out_.empty()) return io;
+                break;
+            }
+            in_.insert(in_.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(io.bytes));
+            while (in_.size() >= au2ft601::kFrameSize) {
+                au2ft601::Frame f{};
+                std::copy_n(in_.begin(), f.size(), f.begin());
+                in_.erase(in_.begin(), in_.begin() + static_cast<std::ptrdiff_t>(f.size()));
+                std::string error;
+                bool drop = false;
+                if (const auto data = decode_data_frame(f, error)) {
+                    frames.push_back(*data);
+                    drop = !dropped && data->sequence == drop_;
+                    dropped = dropped || drop;
+                }
+                if (!drop) out_.insert(out_.end(), f.begin(), f.end());
+            }
+        }
+        const std::size_t k = std::min(n, out_.size());
+        std::copy_n(out_.begin(), k, d);
+        out_.erase(out_.begin(), out_.begin() + static_cast<std::ptrdiff_t>(k));
+        return au2ft601::IoResult{au2ft601::IoStatus::ok, k, 0, ""};
+    }
+    std::vector<DataFrame> frames;   // every DATA frame the FPGA sent
+    bool dropped{false};
+
+private:
+    FakeFpga& fpga_;
+    std::uint64_t drop_;
+    std::vector<std::uint8_t> in_, out_;
+};
+
+// Every event record of `got` must be one of the FPGA's true records, in
+// order and bit for bit (a stale epoch or coarse time would differ).
+bool events_are_true(const std::vector<std::uint64_t>& got, const std::vector<DataFrame>& frames, bool compact,
+                     std::size_t& events, std::size_t& truth_events) {
+    std::vector<std::uint64_t> truth;
+    CompactExpander expander;
+    std::string error;
+    for (const auto& f : frames) {
+        if (compact) {
+            if (!expander.expand(f.words.data(), f.words.size(), truth, error)) return false;
+        } else {
+            truth.insert(truth.end(), f.records.begin(), f.records.end());
+        }
+    }
+    std::size_t at = 0;
+    events = truth_events = 0;
+    for (const auto x : truth) truth_events += (x >> 63U) == 0;
+    for (const auto x : got) {
+        if (x >> 63U) continue;
+        ++events;
+        while (at < truth.size() && truth[at] != x) ++at;
+        if (at == truth.size()) return false;
+        ++at;
+    }
+    return true;
+}
+
 void test_session() {
     FakeFpga fpga;
     Session s(fpga, SessionOptions{}, 0x1000);
@@ -557,6 +633,50 @@ void test_compact() {
     res = s.stream(req, nullptr);
     check(res.pass && !res.compact && res.final_response && res.final_response->stream.record_format == 1,
           "a 64-bit run after a compact one");
+    {
+        // nocancel: a DATA frame lost at the host is marked as an overflow and
+        // the run goes on; compact events after it wait for a fresh EPOCH and
+        // marker.  Without nocancel the run fails as before.
+        for (const bool compact : {true, false}) {
+            for (const bool nocancel : {true, false}) {
+                if (nocancel) setenv("DANTAGGER_READ_MODE", "nocancel", 1);
+                else unsetenv("DANTAGGER_READ_MODE");
+                FrameDropper lossy(fpga, 6);
+                Session sl(lossy, SessionOptions{}, 0x7000 + (compact ? 0x100 : 0) + (nocancel ? 0x10 : 0));
+                StreamRequest lr;
+                lr.duration_s = 0.03;
+                lr.compact = compact;
+                std::vector<std::uint64_t> got;
+                const auto run = sl.stream(lr, [&](std::uint64_t x) { got.push_back(x); });
+                const std::string what = std::string(compact ? "compact" : "64-bit") + " run, frame 6 lost, " +
+                                         (nocancel ? "nocancel" : "default mode");
+                if (!nocancel) {
+                    check(lossy.dropped && !run.pass && run.failure.find("out of order") != std::string::npos &&
+                              run.lost_frames == 0,
+                          what + ": the run fails (" + run.failure + ")");
+                    continue;
+                }
+                std::size_t overflow_markers = 0;
+                for (const auto x : got)
+                    if ((x >> 63U) && decode_record(x).marker_type == MarkerType::overflow) ++overflow_markers;
+                std::size_t events = 0, truth_events = 0;
+                const bool exact = events_are_true(got, lossy.frames, compact, events, truth_events);
+                std::printf("  %s: %zu frames sent, %zu of %zu events delivered, %llu records lost, %llu dropped to resync\n",
+                            what.c_str(), lossy.frames.size(), events, truth_events,
+                            static_cast<unsigned long long>(run.lost_records),
+                            static_cast<unsigned long long>(run.resync_dropped));
+                check(lossy.dropped && run.pass && run.lost_frames == 1 && run.lost_records > 0 &&
+                          overflow_markers == 1 && run.dropped_marked == std::min<std::uint64_t>(run.lost_records, 4095) &&
+                          exact && events + run.lost_records >= truth_events / 2 && events < truth_events &&
+                          (compact || run.resync_dropped == 0),
+                      what + ": the run goes on, the gap is one overflow marker, every event is exact (" +
+                          std::to_string(events) + " of " + std::to_string(truth_events) + " events, " +
+                          std::to_string(run.lost_records) + " records lost, " + std::to_string(run.resync_dropped) +
+                          " dropped to resync; " + run.failure + ")");
+            }
+        }
+        unsetenv("DANTAGGER_READ_MODE");
+    }
     FakeFpga r2;
     r2.release2();
     Session s2(r2, SessionOptions{}, 0x6000);

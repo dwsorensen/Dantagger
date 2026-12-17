@@ -1000,6 +1000,15 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
         engine.log().push("compact", std::to_string(result.compact_invalid) +
                                          " events had a stop result the compact format cannot carry (>= 258048) and "
                                          "were dropped by the FPGA: LVDS sampling errors? (recalibrate)");
+    if (result.lost_frames > 0)
+        engine.log().push("lost_frames",
+                          std::to_string(result.lost_frames) + " DATA frame(s) (" + std::to_string(result.lost_records) +
+                              " records) sent by the FPGA never reached this computer (DANTAGGER_READ_MODE=nocancel "
+                              "experiment); the run went on, each gap marked as an overflow" +
+                              (result.resync_dropped > 0 ? ", and " + std::to_string(result.resync_dropped) +
+                                                               " events after the gaps were dropped until the time "
+                                                               "context was restored"
+                                                         : std::string()));
     if (failed) {
         char when[96];
         std::snprintf(when, sizeof when, " (after %.1f s, %llu DATA frames)", result.seconds,

@@ -108,6 +108,14 @@ struct StreamResult {
     // problem seen.
     std::string recovery;
     unsigned pipeline_depth{0};
+    // DANTAGGER_READ_MODE=nocancel only (an experiment, 2026-12-16): DATA
+    // frames the FPGA sent that never reached the host.  The run goes on; the
+    // gap is marked with an OVERFLOW marker, and in compact runs the events
+    // after it are dropped until an EPOCH word and a marker restore the time
+    // context.  Every other mode fails the run on a missing frame.
+    std::uint64_t lost_frames{0};
+    std::uint64_t lost_records{0};      // as `records` counts them
+    std::uint64_t resync_dropped{0};    // events dropped after a gap (compact)
 };
 
 // Called with every record of the run, in order (markers included).

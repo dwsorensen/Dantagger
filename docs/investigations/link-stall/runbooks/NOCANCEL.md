@@ -1,6 +1,6 @@
 # Four-read nocancel trial on the lab PC
 
-Dantagger 0.3.5 · Release 6 at 50 MHz · USB 2 or USB 3
+Dantagger 0.3.6 · Release 6 at 50 MHz · USB 2 or USB 3
 
 > **Status 2026-12-16: ready for the measurement.** The idle check passed
 > on the lab PC with 0.3.5 (bellamd2, 11:33 and 11:38). 0.3.3 and 0.3.4
@@ -8,6 +8,16 @@ Dantagger 0.3.5 · Release 6 at 50 MHz · USB 2 or USB 3
 > the teardown never aborts. It asks the FPGA for one STATUS reply per waiting
 > read, and those replies fill the reads. See
 > [the session](../sessions/2026-12-16-nocancel-idle/README.md).
+>
+> **0.3.6:** the first long run lost one DATA frame at 277 s and failed
+> ([session](../sessions/2026-12-16-nocancel-run/README.md)). Since 0.3.6 a
+> nocancel run **goes on after a lost frame**, so it can reach the freeze
+> window. Each loss prints `Dantagger: nocancel: N DATA frame(s) lost at
+> the host (sequence A-B, R records); marked as an overflow, the run
+> continues` on the terminal. Note the time of that line. The app shows the
+> usual "EVENTS WERE LOST" overflow banner, and after the run a
+> `lost_frames` line. Compact events right after a gap are dropped until
+> the time context is restored, so no event gets a wrong time.
 
 Test whether the freeze still occurs without reads expiring during streaming.
 Use the same port, signals and measurement as the December 16 stress run.
@@ -27,7 +37,7 @@ cd ~/git/Dantagger && git pull --ff-only && python3.10 build.py --install
 dantagger --version
 ```
 
-Check that the loaded library is 0.3.5 or later (0.3.3 hangs and 0.3.4 fails in the teardown). The app itself can remain at 0.3.0.
+Check that the loaded library is 0.3.6 or later (0.3.3 hangs and 0.3.4 fails in the teardown; 0.3.5 ends the run at a lost frame). The app itself can remain at 0.3.0.
 Then run
 
 ```bash

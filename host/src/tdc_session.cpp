@@ -1,7 +1,9 @@
 #include "tdcctl/tdc_session.hpp"
+#include "read_mode.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <future>
 #include <random>
@@ -467,6 +469,7 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
 
     // Bookkeeping per record (events: a bit test and a count; markers decoded);
     // false if the run's record rules are broken.
+    std::uint64_t last_coarse = 0;   // of the last marker
     auto check_record = [&](std::uint64_t raw) {
         if (end_seen) {
             fail("record after the END marker");
@@ -496,11 +499,20 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
             result.by_window = (r.info & 1U) != 0;
         }
         if (r.marker_type == MarkerType::overflow) result.dropped_marked += r.info;
+        last_coarse = r.coarse;
         return true;
     };
 
     CompactExpander expander;
     std::vector<std::uint64_t> expanded;
+    // nocancel: a lost DATA frame is marked and skipped (StreamResult::lost_frames).
+    bool tolerate_gaps = false;
+    try {
+        tolerate_gaps = au2ft601::parse_read_mode(std::getenv("DANTAGGER_READ_MODE")) == au2ft601::ReadMode::nocancel;
+    } catch (const std::exception&) {
+    }
+    bool resync = false, epoch_seen = false, marker_seen = false;
+    std::vector<std::uint64_t> kept;
     expanded.reserve(kCompactWordsPerFrame);
     result.compact = request.compact;
     try {
@@ -607,6 +619,30 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
                         else ++stale_frames_;
                         continue;
                     }
+                    if (tolerate_gaps && data->run_id == result.run_id && data->sequence > result.frames &&
+                        data->records_before > result.records && start_seen && !end_seen) {
+                        const std::uint64_t lost_frames = data->sequence - result.frames;
+                        const std::uint64_t lost_records = data->records_before - result.records;
+                        std::fprintf(stderr,
+                                     "Dantagger: nocancel: %llu DATA frame(s) lost at the host (sequence %llu-%llu, "
+                                     "%llu records); marked as an overflow, the run continues\n",
+                                     static_cast<unsigned long long>(lost_frames),
+                                     static_cast<unsigned long long>(result.frames),
+                                     static_cast<unsigned long long>(data->sequence - 1),
+                                     static_cast<unsigned long long>(lost_records));
+                        result.lost_frames += lost_frames;
+                        result.lost_records += lost_records;
+                        result.frames = data->sequence;
+                        result.records = data->records_before;
+                        // An OVERFLOW marker at the last marker's coarse time:
+                        // measurements see missed events there.
+                        const std::uint64_t marker = (1ULL << 63U) | (2ULL << 60U) |
+                                                     (std::min<std::uint64_t>(lost_records, 4095) << 48U) |
+                                                     (last_coarse & 0xFFFFFFFFFFFFULL);
+                        if (check_record(marker) && sink) sink(&marker, 1);
+                        resync = request.compact;
+                        epoch_seen = marker_seen = false;
+                    }
                     if (data->run_id != result.run_id || data->sequence != result.frames ||
                         data->records_before != result.records) {
                         fail("DATA frame out of order: run " + std::to_string(data->run_id) + " sequence " +
@@ -629,6 +665,32 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
                             break;
                         }
                         records = &expanded;
+                        if (resync) {
+                            // After a lost frame the epoch (reference index
+                            // bits 23:12) and the coarse time may have changed
+                            // in it: keep events only once this run has shown
+                            // an EPOCH word and a marker again.
+                            kept.clear();
+                            std::size_t out = 0;
+                            for (std::size_t i = 0; i < data->words.size();) {
+                                const std::uint32_t x = data->words[i];
+                                if ((x >> 26U) != 0x3FU) {   // event
+                                    if (epoch_seen && marker_seen) kept.push_back(expanded[out]);
+                                    else ++result.resync_dropped;
+                                    ++out;
+                                    ++i;
+                                } else if (((x >> 24U) & 3U) == 0) {   // EPOCH
+                                    epoch_seen = true;
+                                    ++i;
+                                } else {   // HEAD (HI, LO follow)
+                                    kept.push_back(expanded[out++]);
+                                    marker_seen = true;
+                                    i += 3;
+                                }
+                            }
+                            if (epoch_seen && marker_seen) resync = false;
+                            records = &kept;
+                        }
                     }
                     std::size_t good = 0;
                     while (good < records->size() && check_record((*records)[good])) ++good;
