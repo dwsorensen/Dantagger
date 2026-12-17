@@ -1,5 +1,10 @@
 # Read-mode test of the link stall (runbook for the lab PC's agent)
 
+> **0.3.7 update.** This is a historical procedure. Normal operation now
+> uses four-read `nocancel`. To reproduce the former default explicitly set
+> `DANTAGGER_READ_MODE=legacy` before launching the app or tdcctl.
+> See the [current record](../README.md) before running diagnostics.
+
 > **Historical procedure for 0.3.2.** Stress ran on December 16 and
 > nocancel blocked before START. See [the results](../sessions/2026-12-16-readmode/).
 > Use [the four-read trial](NOCANCEL.md) for 0.3.3.

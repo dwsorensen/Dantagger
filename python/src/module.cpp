@@ -136,6 +136,10 @@ PYBIND11_MODULE(_dantagger, mod) {
                  auto* b = dynamic_cast<TdcBackend*>(&t.backend());
                  return b ? b->setup_action() : std::string("none");
              })
+        .def("usb_note", [](Tagger& t) {
+            auto* b = dynamic_cast<TdcBackend*>(&t.backend());
+            return b ? b->usb_note() : std::string();
+        })
         .def("setup_message",
              [](Tagger& t) {
                  auto* b = dynamic_cast<TdcBackend*>(&t.backend());

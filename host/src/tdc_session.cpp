@@ -1,9 +1,8 @@
 #include "tdcctl/tdc_session.hpp"
-#include "read_mode.hpp"
+#include "d3xx_transport.hpp"
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <cstdio>
 #include <future>
 #include <random>
@@ -404,6 +403,12 @@ StreamResult Session::stream(const StreamRequest& request, const RecordSink& sin
 
 StreamResult Session::stream_batches(const StreamRequest& request, const RecordBatchSink& sink,
                                      const StreamProgressCallback& progress, const std::atomic<bool>* abort) {
+    return stream_batches_with_loss_log(request, sink, progress, abort, {});
+}
+
+StreamResult Session::stream_batches_with_loss_log(const StreamRequest& request, const RecordBatchSink& sink,
+    const StreamProgressCallback& progress, const std::atomic<bool>* abort,
+    const std::function<void(const std::string&)>& report_loss) {
     if (request.compact) {
         if (!timing_) (void)status();
         if (!timing_->compact_supported()) throw ArgumentError("compact records need TDC firmware release 3");
@@ -431,6 +436,10 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
         if (result.failure.empty()) result.failure = why;
     };
 
+    // Match the mode logged at open even if the environment changes later.
+    const auto* usb = dynamic_cast<const au2ft601::D3xxTransport*>(&transport_);
+    const auto mode = usb ? usb->read_mode() : au2ft601::read_mode_from_environment();
+    const bool tolerate_gaps = mode == au2ft601::ReadMode::nocancel;
     const unsigned depth = options_.pipeline_depth > 0
                                ? transport_.begin_pipelined_reads(options_.pipeline_read_bytes, options_.pipeline_depth)
                                : 0;
@@ -505,12 +514,6 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
 
     CompactExpander expander;
     std::vector<std::uint64_t> expanded;
-    // nocancel: a lost DATA frame is marked and skipped (StreamResult::lost_frames).
-    bool tolerate_gaps = false;
-    try {
-        tolerate_gaps = au2ft601::parse_read_mode(std::getenv("DANTAGGER_READ_MODE")) == au2ft601::ReadMode::nocancel;
-    } catch (const std::exception&) {
-    }
     bool resync = false, epoch_seen = false, marker_seen = false;
     std::vector<std::uint64_t> kept;
     expanded.reserve(kCompactWordsPerFrame);
@@ -623,13 +626,12 @@ StreamResult Session::stream_batches(const StreamRequest& request, const RecordB
                         data->records_before > result.records && start_seen && !end_seen) {
                         const std::uint64_t lost_frames = data->sequence - result.frames;
                         const std::uint64_t lost_records = data->records_before - result.records;
-                        std::fprintf(stderr,
-                                     "Dantagger: nocancel: %llu DATA frame(s) lost at the host (sequence %llu-%llu, "
-                                     "%llu records); marked as an overflow, the run continues\n",
-                                     static_cast<unsigned long long>(lost_frames),
-                                     static_cast<unsigned long long>(result.frames),
-                                     static_cast<unsigned long long>(data->sequence - 1),
-                                     static_cast<unsigned long long>(lost_records));
+                        const auto message = "Host lost " + std::to_string(lost_frames) +
+                            " DATA frame(s), sequence " + std::to_string(result.frames) + "-" +
+                            std::to_string(data->sequence - 1) + " (" + std::to_string(lost_records) +
+                            " records). Gap marked as an overflow. Acquisition continues.";
+                        if (report_loss) report_loss(message);
+                        else std::fprintf(stderr, "Dantagger: %s\n", message.c_str());
                         result.lost_frames += lost_frames;
                         result.lost_records += lost_records;
                         result.frames = data->sequence;

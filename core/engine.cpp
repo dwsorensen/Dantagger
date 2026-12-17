@@ -114,7 +114,7 @@ void Engine::loop() {
 }
 
 void Engine::watch(const TagBlock& block) {
-    // Overflow: MissedEvents markers (FPGA FIFO full).  Aggregated so the log
+    // Overflow: MissedEvents markers (FPGA FIFO or host frame loss).  Aggregated so the log
     // shows one banner per second at most, and always at least one.
     for (const auto& s : block.specials) {
         if (s.type != TagType::MissedEvents) continue;
@@ -130,9 +130,8 @@ void Engine::watch(const TagBlock& block) {
     }
     if (pending_dropped_ > 0 && (now - last_drop_warning_ > std::chrono::seconds(1) || queue_empty)) {
         log_.add_dropped(pending_dropped_);
-        log_.push("overflow", std::to_string(pending_dropped_) +
-                                  " EVENTS WERE LOST (the FPGA event FIFO overflowed: the USB link or this computer "
-                                  "could not keep up). Tag time " + seconds_text(pending_drop_first_) + " to " +
+        log_.push("overflow", "Data gap (overflow marker total " + std::to_string(pending_dropped_) +
+                                  "). Tag time " + seconds_text(pending_drop_first_) + " to " +
                                   seconds_text(pending_drop_last_) +
                                   ". Data in that interval is incomplete; count rates are LOWER BOUNDS.");
         pending_dropped_ = 0;

@@ -105,7 +105,8 @@ def test_overflow_banner_and_summary(board, capsys):
     s.waitUntilFinished()
     TT.freeTimeTagger(t)
     err = capsys.readouterr().err
-    assert "DANTAGGER OVERFLOW" in err and "EVENTS WERE LOST" in err
+    assert "DANTAGGER OVERFLOW" in err and "DATA LOST" in err
+    assert "FPGA OVERFLOW INTERVAL" not in err
     assert "DANTAGGER SESSION SUMMARY: DATA WAS LOST" in err
     assert t._t.dropped_total() > 0
 

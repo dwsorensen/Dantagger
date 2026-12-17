@@ -31,6 +31,19 @@ record; for app work read Dantagger-App's AGENTS.md.
 
 ## User instructions
 
+- 2026-12-17: user requested the overnight read pattern as the lab default,
+  accepting occasional marked losses, with diagnostics retained and changes
+  pushed. Library 0.3.7 selects nocancel when unset, empty or default.
+  `legacy` selects the former default. Stress is unchanged. Log host gaps
+  immediately and keep the polling race investigation separate. Dantagger-App
+  0.3.1 requires 0.3.7 and uses neutral loss labels.
+
+- 2026-12-17: user requested an offline review of the stall notes and raw
+  evidence. See `docs/investigations/link-stall/sessions/2026-12-17-offline-review/`.
+  Default capture verified. D3XX stores success before length, a possible
+  cause of empty polls. Overnight statuses unavailable individually.
+  No hardware or runtime changes. Next test the same slot before reuse.
+
 - 2026-12-14 .. 2026-12-16 (TDC_Firmware and the lab PC): **the link stall
   (the board freezes).** Everything about it (facts, every freeze, what is
   ruled out, open questions, evidence, tools, rules) is in

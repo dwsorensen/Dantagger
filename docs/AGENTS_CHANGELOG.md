@@ -179,3 +179,13 @@ current state are in `../AGENTS.md`.
   open tool item: banner wording; the 12-16 14:31 silence was the user
   unplugging the board); `tdcctl status` after the run (all frames sent,
   dropped 0, no stall, one 55 ms FT601 wait). Committed and pushed with 0.3.6.
+- 2026-12-17: Offline stall review. Recounted December 15 usbmon records
+  and December 16–17 traces. Verified a possible D3XX completion race
+  with synthetic states and qualified the investigation summary.
+- 2026-12-17: 0.3.7 makes the overnight four-read nocancel configuration
+  the default and exposes the previous mode as legacy. Log mode on open
+  and host frame gaps immediately with sequence and record counts. App
+  0.3.1 requires 0.3.7. Offline checks passed (279 host, nocancel mock,
+  ftcfg, 4,494,044 core, 19 Python FPGA, script and pulse-width tests).
+  The recorder mid-run join timing check failed once (484/4789 matched)
+  and passed unchanged on rerun (1426/4727). No hardware test this release.

@@ -77,7 +77,7 @@ const char* kUsage =
     "  reset-usb                     release 5 and 6: the FPGA resets the FT601 (RESET_USB), for a USB\n"
     "                                link that stopped passing data; then connects and shows status\n"
     "  read-test [SECONDS]           with the board idle, hold the streaming reads of the current\n"
-    "                                DANTAGGER_READ_MODE (default|stress|nocancel) for SECONDS (3) and\n"
+    "                                DANTAGGER_READ_MODE (default|legacy|stress|nocancel) for SECONDS (3) and\n"
     "                                report how D3XX ended them (docs/investigations/link-stall)\n"
     "  stall-probe [--rehearse] [--listen-ms N]\n"
     "                                link-stall diagnosis (close the app first): while the board is\n"
@@ -716,9 +716,9 @@ public:
         if (!read_error.empty()) error("read-test: " + read_error);
         std::string verdict;
         switch (d3xx_->read_mode()) {
-        case au2ft601::ReadMode::normal:
+        case au2ft601::ReadMode::legacy:
             verdict = st.empty ? "D3XX ended idle reads after about " + fixed(life, 0) + " ms by itself (expected ~100 ms)"
-                               : "no idle read ended by itself (unexpected in the default mode)";
+                               : "no idle read ended by itself (unexpected in legacy mode)";
             break;
         case au2ft601::ReadMode::stress:
             verdict = st.empty == 0 ? "no idle read ended by itself (unexpected)"
@@ -885,7 +885,7 @@ private:
                  : t.stall_record() ? " (release 4, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records, link-stall record)"
                  : t.compact_supported() ? " (release 3, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR, compact records)"
                  : t.release2() ? " (release 2, LCLKIN up to " + fixed(t.lclk_max_mhz, 0) + " MHz, SDR/DDR)" : " (release 1)"));
-            if (d3xx_ && d3xx_->read_mode() != au2ft601::ReadMode::normal)
+            if (d3xx_)
                 say("  USB " + d3xx_->read_mode_text() + " (DANTAGGER_READ_MODE)");
             if (report.stale_frames != 0 || report.discarded_bytes != 0 || report.attempts > 1)
                 say("  cleared leftovers from an earlier session: " + std::to_string(report.stale_frames) + " frames, " +
@@ -1159,7 +1159,7 @@ private:
                     say("  " + fixed(p.elapsed_s, 1) + " s: " + std::to_string(p.records) + " records, events " +
                         std::to_string(p.events[0]) + "/" + std::to_string(p.events[1]) + "/" + std::to_string(p.events[2]) +
                         "/" + std::to_string(p.events[3]) + ", " + fixed(static_cast<double>(p.records - last_records) / dt, 0) +
-                        " records/s" + (p.dropped_marked ? ", dropped >= " + std::to_string(p.dropped_marked) : ""));
+                        " records/s" + (p.dropped_marked ? ", loss marker total " + std::to_string(p.dropped_marked) : ""));
                     emit(Json("stream_progress").add("elapsed_s", p.elapsed_s).add("records", p.records)
                              .raw("events", json_array(p.events)).add("dropped_marked", p.dropped_marked)
                              .add("records_per_s", static_cast<double>(p.records - last_records) / dt).add("stopping", p.stopping));
@@ -1317,7 +1317,7 @@ private:
         say(path + ": " + std::to_string(records) + " records (" + std::to_string(markers) + " markers), events " +
             std::to_string(events[0]) + "/" + std::to_string(events[1]) + "/" + std::to_string(events[2]) + "/" +
             std::to_string(events[3]) + ", run " + fixed(run_s, 6) + " s, first-to-last event " +
-            fixed(last_ps * 1e-12, 6) + " s, dropped >= " + std::to_string(drops) +
+            fixed(last_ps * 1e-12, 6) + " s, loss marker total " + std::to_string(drops) +
             " (REFCLK " + fixed(refclk_hz / 1e6, 3) + " MHz, " + std::to_string(divisions) + " divisions, " +
             std::to_string(ref_bits) + "-bit reference index)" + (csv ? "; CSV " + *csv : ""));
         if (test_pattern) {

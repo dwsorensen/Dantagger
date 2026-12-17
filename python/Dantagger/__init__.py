@@ -46,7 +46,7 @@ __all__ = [
     "setHighResolution", "setPulseWidthMode", "PulseWidth", "DeviceError", "SettingsBusyError", "setLogger", "getVersion",
 ]
 
-__version__ = "0.3.6"
+__version__ = "0.3.7"
 CHANNEL_UNUSED = -134217728
 CHANNEL_UNUSED_OLD = -1   # name exists in old Swabian releases; never treated as a channel here
 NUM_CHANNELS = 4
@@ -158,7 +158,8 @@ def _note(text):
 
 
 _TITLES = {
-    "overflow": "DANTAGGER OVERFLOW !!! EVENTS LOST !!! DANTAGGER OVERFLOW !!! EVENTS LOST",
+    "overflow": "DANTAGGER OVERFLOW !!! DATA LOST",
+    "lost_frames": "DANTAGGER HOST DATA LOSS",
     "saturation": "DANTAGGER: TDC CHIP READOUT LIMIT !!! EVENTS PROBABLY LOST INSIDE THE GPX2",
     "device": "DANTAGGER DEVICE FAILURE",
     "stream_full": "DANTAGGER: TimeTagStream BUFFER FULL, TAGS DISCARDED",
@@ -175,7 +176,7 @@ def _pump(tagger):
         return
     for kind, text in items:
         if kind in _TITLES:
-            _banner(_TITLES[kind], text, "!" if kind in ("overflow", "saturation", "device", "late") else "#")
+            _banner(_TITLES[kind], text, "!" if kind in ("overflow", "lost_frames", "saturation", "device", "late") else "#")
         else:
             _note(text)
 
@@ -204,7 +205,7 @@ def _summary(tagger):
     if dropped or sat:
         parts = []
         if dropped:
-            parts.append(f"{dropped} EVENTS WERE LOST IN {t.overflow_intervals()} FPGA OVERFLOW INTERVAL(S)")
+            parts.append(f"{t.overflow_intervals()} OVERFLOW INTERVAL(S), MARKER TOTAL {dropped}")
         if sat:
             parts.append(f"{sat} TDC-CHIP READOUT-LIMIT WARNING(S)")
         _banner("DANTAGGER SESSION SUMMARY: DATA WAS LOST",
@@ -479,7 +480,7 @@ class TimeTagger:
         return bool(self._t.usable())
 
     def getOverflows(self):
-        """Dantagger: events lost in FPGA overflows since the board was opened."""
+        """Dantagger: overflow marker total since open (FPGA events or missing host records)."""
         return int(self._t.dropped_total())
 
     def __repr__(self):
@@ -540,6 +541,8 @@ def createTimeTagger(serial="", resolution=Resolution.Standard, *, simulate=None
                           ref_bits=ref_bits, stop_bits=stop_bits, state_dir=state_dir)
     tagger = TimeTagger(core)
     _note(f"TDC board {core.serial()}: {core.setup_message()}")
+    if core.usb_note():
+        _note(f"USB: {core.usb_note()}")
     return tagger
 
 

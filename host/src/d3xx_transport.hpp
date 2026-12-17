@@ -90,7 +90,7 @@ private:
     std::vector<std::uint8_t> end_reads(const std::function<unsigned(unsigned)>* ask);
 
     D3xxTransportOptions options_;
-    ReadMode mode_{ReadMode::normal};
+    ReadMode mode_{ReadMode::nocancel};
     ReadStats stats_;
     std::string pipe_timeout_note_;
     std::unique_ptr<Pipeline> pipeline_;

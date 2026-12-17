@@ -9,11 +9,11 @@
 // leaves the read session stuck.  DANTAGGER_READ_MODE chooses how streaming
 // reads are made, to test it:
 //
-//   default   as before: up to 8 reads of 256 KiB, D3XX's own expiry (~100 ms);
+//   legacy    as before: up to 8 reads of 256 KiB, D3XX's own expiry (~100 ms);
 //   stress    64 reads of 256 KiB, submitted staggered over 100 ms so one ends
 //             about every 1.6 ms, pipe timeout 10 ms: many more part-filled
 //             reads ended early (the stall should come much sooner);
-//   nocancel  four one-frame reads, pipe timeout 0 (none), polled so the
+//   nocancel  default: four one-frame reads, pipe timeout 0 (none), polled so the
 //             session watchdog remains active. Verify on idle with read-test.
 // Submit-to-reap times include blocking in the SDK and time spent waiting
 // for older reads. They do not directly measure the USB timeout.
@@ -25,9 +25,9 @@
 
 namespace au2ft601 {
 
-enum class ReadMode { normal, stress, nocancel };
+enum class ReadMode { legacy, stress, nocancel };
 
-// "default" (or unset / empty) -> normal, "stress", "nocancel"; anything else
+// "default" (or unset / empty) -> nocancel, also "legacy", "stress", "nocancel"; anything else
 // throws std::invalid_argument naming the accepted values.
 ReadMode parse_read_mode(const char* text);
 // DANTAGGER_READ_MODE.
@@ -36,7 +36,7 @@ const char* read_mode_name(ReadMode mode);
 
 // What a mode does to the streaming reads a session asks for.
 struct ReadPlan {
-    ReadMode mode{ReadMode::normal};
+    ReadMode mode{ReadMode::nocancel};
     std::size_t read_bytes{0};
     unsigned depth{0};
     int pipe_timeout_ms{-1};          // -1: leave D3XX's setting alone

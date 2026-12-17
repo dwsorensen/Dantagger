@@ -638,24 +638,31 @@ void test_compact() {
         // the run goes on; compact events after it wait for a fresh EPOCH and
         // marker.  Without nocancel the run fails as before.
         for (const bool compact : {true, false}) {
-            for (const bool nocancel : {true, false}) {
-                if (nocancel) setenv("DANTAGGER_READ_MODE", "nocancel", 1);
+            for (const char* mode : {"", "default", "nocancel", "legacy", "stress"}) {
+                if (*mode) setenv("DANTAGGER_READ_MODE", mode, 1);
                 else unsetenv("DANTAGGER_READ_MODE");
+                const bool nocancel = std::string(mode) != "legacy" && std::string(mode) != "stress";
                 FrameDropper lossy(fpga, 6);
                 Session sl(lossy, SessionOptions{}, 0x7000 + (compact ? 0x100 : 0) + (nocancel ? 0x10 : 0));
                 StreamRequest lr;
                 lr.duration_s = 0.03;
                 lr.compact = compact;
                 std::vector<std::uint64_t> got;
-                const auto run = sl.stream(lr, [&](std::uint64_t x) { got.push_back(x); });
+                std::vector<std::string> warnings;
+                const auto run = sl.stream_batches_with_loss_log(lr,
+                    [&](const std::uint64_t* raw, std::size_t n) { got.insert(got.end(), raw, raw + n); },
+                    {}, nullptr, [&](const std::string& message) { warnings.push_back(message); });
                 const std::string what = std::string(compact ? "compact" : "64-bit") + " run, frame 6 lost, " +
-                                         (nocancel ? "nocancel" : "default mode");
+                                         (*mode ? mode : "unset");
                 if (!nocancel) {
-                    check(lossy.dropped && !run.pass && run.failure.find("out of order") != std::string::npos &&
+                    check(warnings.empty() && lossy.dropped && !run.pass && run.failure.find("out of order") != std::string::npos &&
                               run.lost_frames == 0,
                           what + ": the run fails (" + run.failure + ")");
                     continue;
                 }
+                check(warnings.size() == 1 && warnings.front().find("Host lost 1 DATA frame(s), sequence 6-6 (" +
+                          std::to_string(run.lost_records) + " records)") != std::string::npos,
+                      what + ": report host gap with sequence and record count");
                 std::size_t overflow_markers = 0;
                 for (const auto x : got)
                     if ((x >> 63U) && decode_record(x).marker_type == MarkerType::overflow) ++overflow_markers;
@@ -1711,23 +1718,24 @@ void test_usb_trace() {
 void test_read_mode() {
     std::printf("read modes (DANTAGGER_READ_MODE)\n");
     using namespace au2ft601;
-    check(parse_read_mode(nullptr) == ReadMode::normal && parse_read_mode("") == ReadMode::normal &&
-              parse_read_mode("default") == ReadMode::normal && parse_read_mode("stress") == ReadMode::stress &&
+    check(parse_read_mode(nullptr) == ReadMode::nocancel && parse_read_mode("") == ReadMode::nocancel &&
+              parse_read_mode("default") == ReadMode::nocancel && parse_read_mode("legacy") == ReadMode::legacy &&
+              std::string(read_mode_name(ReadMode::legacy)) == "legacy" && parse_read_mode("stress") == ReadMode::stress &&
               parse_read_mode("nocancel") == ReadMode::nocancel,
           "read mode: names parsed");
     bool threw = false;
     try {
         (void)parse_read_mode("fast");
     } catch (const std::invalid_argument& e) {
-        threw = std::string(e.what()).find("default, stress or nocancel") != std::string::npos;
+        threw = std::string(e.what()).find("default, legacy, stress or nocancel") != std::string::npos;
     }
     check(threw, "read mode: an unknown name is refused, naming the accepted ones");
     const std::size_t ask = 64 * 4096;
-    const auto d = plan_reads(ReadMode::normal, ask, 8, 64, 4096);
+    const auto d = plan_reads(ReadMode::legacy, ask, 8, 64, 4096);
     check(d.read_bytes == ask && d.depth == 8 && d.pipe_timeout_ms == -1 && !d.poll && d.stagger_us == 0 &&
               d.min_urb_count == 0,
-          "read mode default: exactly the session's request, no pipe timeout change");
-    check(plan_reads(ReadMode::normal, ask, 8, 4, 4096).depth == 4, "read mode default: depth capped at the URB count");
+          "read mode legacy: exactly the session's request, no pipe timeout change");
+    check(plan_reads(ReadMode::legacy, ask, 8, 4, 4096).depth == 4, "read mode legacy: depth capped at the URB count");
     const auto st = plan_reads(ReadMode::stress, ask, 8, 64, 4096);
     check(st.read_bytes == ask && st.depth == 64 && st.pipe_timeout_ms == 10 && !st.poll && st.stagger_us == 1562 &&
               st.min_urb_count == 64,
@@ -1741,7 +1749,7 @@ void test_read_mode() {
           "nocancel stays below the SDK default eight slots and respects smaller limits");
     check(describe_read_mode(ReadMode::stress, 64, ask, 8, 4096).find("64 x 256 KiB") != std::string::npos &&
               describe_read_mode(ReadMode::nocancel, 64, ask, 8, 4096).find("4 x 4 KiB") != std::string::npos &&
-              describe_read_mode(ReadMode::normal, 8, ask, 8, 4096).find("up to 8 x 256 KiB") != std::string::npos,
+              describe_read_mode(ReadMode::legacy, 8, ask, 8, 4096).find("up to 8 x 256 KiB") != std::string::npos,
           "read mode: descriptions name the reads");
     ReadStats rs;
     rs.add(true, false, 4096, 4096, 3.0, 10.0);         // full

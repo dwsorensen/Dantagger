@@ -409,11 +409,11 @@ void TdcBackend::open_d3xx() {
     {   // what is in effect, from the transport's report
         const std::string& info = d3xx_->session_info();
         std::smatch m;
-        std::string effect = "USB buffering unknown";
+        std::string effect = d3xx_->read_mode_text();
         // Streaming uses Dantagger's own overlapped reads (the read mode); the
         // URB settings are FTDI's queue for the synchronous reads in between.
         if (std::regex_search(info, m, std::regex(R"(URB buffer (\d+) B, URB count (\d+), URB buffer count (\d+))")))
-            effect = d3xx_->read_mode_text() + "; synchronous reads: " + m[2].str() + " x " +
+            effect += "; synchronous reads: " + m[2].str() + " x " +
                      std::to_string(std::stoi(m[1].str()) / 1024) + " KiB URBs, " + m[3].str() + " x " +
                      std::to_string(std::stoi(m[1].str()) / 1024) + " KiB library queue";
         usb_note_ = usb_note_.empty() ? effect : effect + " (" + usb_note_ + ")";
@@ -949,7 +949,8 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
     request.compact = compact;
     tdcctl::StreamResult result;
     try {
-        result = session_->stream_batches(request, sink, progress, &abort);
+        result = session_->stream_batches_with_loss_log(request, sink, progress, &abort,
+            [&](const std::string& message) { engine.log().push("lost_frames", message); });
     } catch (...) {
         queue.close();
         decode_thread.join();
@@ -1003,9 +1004,8 @@ void TdcBackend::run(Engine& engine, const std::function<bool()>& should_stop) {
     if (result.lost_frames > 0)
         engine.log().push("lost_frames",
                           std::to_string(result.lost_frames) + " DATA frame(s) (" + std::to_string(result.lost_records) +
-                              " records) sent by the FPGA never reached this computer (DANTAGGER_READ_MODE=nocancel "
-                              "experiment); the run went on, each gap marked as an overflow" +
-                              (result.resync_dropped > 0 ? ", and " + std::to_string(result.resync_dropped) +
+                              " records) lost at the host during this run. Each gap was marked as an overflow" +
+                              (result.resync_dropped > 0 ? ". " + std::to_string(result.resync_dropped) +
                                                                " events after the gaps were dropped until the time "
                                                                "context was restored"
                                                          : std::string()));

@@ -1,5 +1,10 @@
 # Link-stall diagnosis on the lab PC (runbook for the lab PC's agent)
 
+> **0.3.7 update.** This is a historical procedure. Normal operation now
+> uses four-read `nocancel`. To reproduce the former default explicitly set
+> `DANTAGGER_READ_MODE=legacy` before launching the app or tdcctl.
+> See the [current record](../README.md) before running diagnostics.
+
 > **Status 2026-12-16:** run once, on 2026-12-15 (results in
 > `../sessions/2026-12-15-diagnosis/`). Read `../README.md` first: it says
 > what is known now and whether this procedure still applies.

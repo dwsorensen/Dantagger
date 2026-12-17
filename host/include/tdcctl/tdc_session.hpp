@@ -108,8 +108,8 @@ struct StreamResult {
     // problem seen.
     std::string recovery;
     unsigned pipeline_depth{0};
-    // DANTAGGER_READ_MODE=nocancel only (an experiment, 2026-12-16): DATA
-    // frames the FPGA sent that never reached the host.  The run goes on; the
+    // nocancel only (the default since 0.3.7): DATA
+    // frames missing from the host stream.  The run goes on; the
     // gap is marked with an OVERFLOW marker, and in compact runs the events
     // after it are dropped until an EPOCH word and a marker restore the time
     // context.  Every other mode fails the run on a missing frame.
@@ -203,6 +203,12 @@ public:
                         const StreamProgressCallback& progress = {}, const std::atomic<bool>* abort = nullptr);
     StreamResult stream_batches(const StreamRequest& request, const RecordBatchSink& sink,
                                 const StreamProgressCallback& progress = {}, const std::atomic<bool>* abort = nullptr);
+
+    // As above, with an immediate report for each host-side gap, before
+    // its synthetic OVERFLOW marker. Keep the original entry point for ABI compatibility.
+    StreamResult stream_batches_with_loss_log(const StreamRequest& request, const RecordBatchSink& sink,
+        const StreamProgressCallback& progress, const std::atomic<bool>* abort,
+        const std::function<void(const std::string&)>& report_loss);
 
     // Calibration (PROTOCOL.md 2.3): configures the GPX2 with `config` plus
     // the test pattern, enables LCLKIN, sweeps the sampling phase with

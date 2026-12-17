@@ -9,10 +9,11 @@
 namespace au2ft601 {
 
 ReadMode parse_read_mode(const char* text) {
-    if (text == nullptr || *text == '\0' || std::strcmp(text, "default") == 0) return ReadMode::normal;
+    if (text == nullptr || *text == '\0' || std::strcmp(text, "default") == 0) return ReadMode::nocancel;
+    if (std::strcmp(text, "legacy") == 0) return ReadMode::legacy;
     if (std::strcmp(text, "stress") == 0) return ReadMode::stress;
     if (std::strcmp(text, "nocancel") == 0) return ReadMode::nocancel;
-    throw std::invalid_argument(std::string("DANTAGGER_READ_MODE must be default, stress or nocancel, not '") + text +
+    throw std::invalid_argument(std::string("DANTAGGER_READ_MODE must be default, legacy, stress or nocancel, not '") + text +
                                 "'");
 }
 
@@ -22,7 +23,8 @@ const char* read_mode_name(ReadMode mode) {
     switch (mode) {
     case ReadMode::stress: return "stress";
     case ReadMode::nocancel: return "nocancel";
-    default: return "default";
+    case ReadMode::legacy: return "legacy";
+    default: return "unknown";
     }
 }
 
@@ -37,7 +39,7 @@ ReadPlan plan_reads(ReadMode mode, std::size_t requested_bytes, unsigned request
     p.mode = mode;
     p.min_urb_count = read_mode_min_urb_count(mode);
     switch (mode) {
-    case ReadMode::normal:
+    case ReadMode::legacy:
         p.read_bytes = requested_bytes;
         p.depth = std::min(requested_depth, urb_count);
         break;
@@ -72,7 +74,7 @@ std::string describe_read_mode(ReadMode mode, unsigned urb_count, std::size_t se
     std::string s = std::string("read mode ") + read_mode_name(mode) + ": up to " + std::to_string(p.depth) + " x " +
                     kib(p.read_bytes) + " streaming reads";
     switch (mode) {
-    case ReadMode::normal:
+    case ReadMode::legacy:
         s += ", D3XX's own expiry (~100 ms)";
         break;
     case ReadMode::stress:

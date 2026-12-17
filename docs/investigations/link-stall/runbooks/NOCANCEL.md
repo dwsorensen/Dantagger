@@ -1,5 +1,10 @@
 # Four-read nocancel trial on the lab PC
 
+> **0.3.7 update.** This is a historical procedure. Normal operation now
+> uses four-read `nocancel`. To reproduce the former default explicitly set
+> `DANTAGGER_READ_MODE=legacy` before launching the app or tdcctl.
+> See the [current record](../README.md) before running diagnostics.
+
 Dantagger 0.3.6 · Release 6 at 50 MHz · USB 2 or USB 3
 
 > **Status 2026-12-16: ready for the measurement.** The idle check passed

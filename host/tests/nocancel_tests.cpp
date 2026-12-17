@@ -98,11 +98,12 @@ int main() {
     char dir[] = "/tmp/dantagger-nocancel-XXXXXX";
     assert(mkdtemp(dir));
     setenv("DANTAGGER_USB_TRACE", dir, 1);
-    setenv("DANTAGGER_READ_MODE", "nocancel", 1);
+    unsetenv("DANTAGGER_READ_MODE");  // exercise the lab default
     au2ft601::D3xxTransportOptions options;
     options.in_urb_buffer_size = 4096;
     au2ft601::D3xxTransport transport(options);
     transport.open_by_serial("mock");
+    assert(transport.read_mode_text().find("read mode nocancel: up to 4 x 4 KiB") == 0);
     const auto& stats = transport.read_stats();
     const auto reset = [] {
         pending.clear();

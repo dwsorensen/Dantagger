@@ -247,17 +247,27 @@ lab PC):
   `DANTAGGER_NO_AUTO_USB_RESET=1` stops the open-time RESET_USB, so a
   reconnect cannot clear a freeze before the probe.
 
-**Streaming read experiments (0.3.6)**
+**Streaming reads (0.3.7)**
 
-See the [lab runbook](docs/investigations/link-stall/runbooks/NOCANCEL.md)
-for the idle check and the measurement. `DANTAGGER_READ_MODE` selects the
-streaming read pattern.
+The app, Python and tdcctl use `nocancel` by default. The connection log
+names the active mode. Set `DANTAGGER_READ_MODE` before opening the board.
 
-- `default` keeps the usual reads.
-- `stress` requests 64 staggered 256 KiB reads with a 10 ms pipe timeout.
-- `nocancel` submits four 4096-byte reads, one frame each, with the pipe
-  timeout set to zero. Polling keeps the two-second silence watchdog active.
-  If setup fails the run stops with an error.
+| Value | Streaming reads | Missing DATA frame during a run |
+|---|---|---|
+| Unset, empty, `default` or `nocancel` | Four 4 KiB reads, no expiry, polled | Log sequence and records, mark the gap and continue |
+| `legacy` | Previous default, up to eight 256 KiB reads, D3XX expiry | Fail |
+| `stress` | Request 64 staggered 256 KiB reads with 10 ms timeout | Fail |
+
+A [lab trial](docs/investigations/link-stall/sessions/2026-12-16-nocancel-capture/README.md)
+ran about 20 hours at ~4 MB/s without a freeze, with 15 missing DATA frames.
+Peak throughput and longer runs remain unverified. For diagnostics only,
+launch with `DANTAGGER_READ_MODE=legacy dantagger` or
+`DANTAGGER_READ_MODE=stress dantagger`. These modes can reproduce the freeze.
+
+Polling preserves the two-second silence watchdog. Setup failures stop
+the run. The default introduces no automatic recovery during acquisition.
+The [lab procedure](docs/investigations/link-stall/runbooks/NOCANCEL.md)
+describes the original trial.
 
 With the board idle, `DANTAGGER_READ_MODE=nocancel tdcctl read-test 3`
 checks that all four reads stay pending while idle and tests STATUS
@@ -266,10 +276,12 @@ either, so at the end of a run the four reads are filled with STATUS
 replies (one 4 KiB frame each) and the replies are dropped. Nothing aborts
 the IN pipe, so a freeze is left intact for `tdcctl stall-probe`. On a
 freeze the reads stay pending until the device is closed. In this mode only,
-a DATA frame that never reaches the host (seen once on the lab PC) does
+a missing DATA frame within an established stream does
 not end the run: the gap is marked as an overflow, compact events after it
 wait for a fresh EPOCH word and marker, and the terminal and the app's log
-say so. Set
+report the loss. The overflow marker counts missing records (up to 4095)
+for a host gap and lost events for an FPGA FIFO overflow. Its total is not
+an exact event count. Set
 `DANTAGGER_USB_TRACE=DIR` to save the recent calls and read totals. The
 app's `USB:` log line identifies the mode.
 
@@ -309,13 +321,11 @@ the stall record's times are converted accordingly.
 
 ## USB buffering
 
-The FPGA's event FIFO holds 8,192 records (under 1 ms at full USB 3 speed).
-Dantagger keeps 64 USB transfers of 4 KiB in flight (TDC_Firmware's tools: the
-D3XX default 8) and a 4,096-buffer library queue (default 256), so short
-pauses of this computer (a busy CPU) do not overflow it. The transfer size
-stays one FPGA frame, so there is no added delay at low rates.
-`DANTAGGER_USB=URBS,QUEUE` overrides it (app and Python; `0,0` = the
-library defaults); if the driver refuses the values the open falls back to
+The four outstanding one-frame streaming reads are separate from the
+D3XX buffering parameters for synchronous reads. The app and Python
+request 64 URBs and a 4096-buffer queue. `DANTAGGER_USB=URBS,QUEUE`
+overrides those requests. Use `0,0` for library defaults. If the driver
+refuses the values the open falls back to
 the defaults and says so (log, `info()`). `build/usb_bench` measures the
 board's USB throughput under several settings (test pattern or `--live`,
 `--load N` busy threads to simulate a loaded computer).
